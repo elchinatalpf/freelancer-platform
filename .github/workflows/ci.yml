@@ -13,8 +13,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  # A newer push cancels a pull request's older run, never a running one on main.
+  # One group per pull request, where a newer push cancels the older run. Each push
+  # to main gets a group of its own, so no run there is cancelled, waiting or not.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:

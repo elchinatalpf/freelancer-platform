@@ -466,12 +466,19 @@ function checkWorkflow(text) {
   if (/\bsecrets\s*[.[]|\(\s*secrets\s*\)|\bsecrets: *inherit/i.test(text))
     errors.push("the secrets context is used");
 
-  // A newer push cancels the older run of a pull request, never one on main.
-  const cancel = linesWith(/cancel-in-progress["']?\s*:/);
-  const onlyPulls =
-    "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}";
-  if (cancel.length !== 1 || lines[cancel[0]] !== onlyPulls)
-    errors.push("cancel-in-progress is not limited to pull requests");
+  // A pull request has one group per ref, where a newer push cancels the older
+  // run. Each push to main has a group of its own, so none is cancelled there.
+  const [group, ...others] = linesWith(/concurrency["']?\s*:/);
+  const concurrency = [
+    "  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}",
+    "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
+  ].join("\n");
+  if (
+    others.length > 0 ||
+    lines[group] !== "concurrency:" ||
+    nested(group).filter(isContent).join("\n") !== concurrency
+  )
+    errors.push("concurrency can cancel a run on main");
 
   const jobs = [];
   const start = lines.indexOf("jobs:");
@@ -544,6 +551,14 @@ describe("acceptance test 4: ci.yml keeps decision 1", () => {
     "cancelling runs on main": [
       /cancel-in-progress: .*$/m,
       "cancel-in-progress: true",
+    ],
+    "pushes to main sharing a group": [
+      /group: ci-.*$/m,
+      "group: ci-${{ github.ref }}",
+    ],
+    "a group of its own for each pull request run": [
+      /group: ci-.*$/m,
+      "group: ci-${{ github.run_id }}",
     ],
     "a job that cancels runs": [
       /^ {2}guard:$/m,
