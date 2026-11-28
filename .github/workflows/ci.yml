@@ -141,20 +141,39 @@ jobs:
           done
       # --text: a .gitattributes `-diff` or `binary` cannot hide a file.
       # --log-opts replaces gitleaks' own `--full-history --all`, so it names both.
-      # gitleaks can exit 0 when git fails, so a run counts only if its log, kept
-      # uncoloured to be readable here, reports at least one scanned commit.
+      # gitleaks can exit 0 after reading only part of the history, or none of it.
+      # So the image's git, given the same options, counts the commits gitleaks
+      # should report: those with a hunk in a file that is not deleted. The step
+      # passes only if the two numbers are equal. --no-color keeps the log readable
+      # here. Check the count again when gitleaks is upgraded.
       - name: Scan the whole history for leaked keys
+        env:
+          GITLEAKS_IMAGE: ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
         run: |
           log="$RUNNER_TEMP/gitleaks.log"
           status=0
-          docker run --rm --volume "$GITHUB_WORKSPACE:/repo:ro" \
-            ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+          docker run --rm --volume "$GITHUB_WORKSPACE:/repo:ro" "$GITLEAKS_IMAGE" \
             git --redact --ignore-gitleaks-allow --no-color \
             --log-opts="--full-history --all --text" /repo >"$log" 2>&1 || status=$?
           cat "$log"
           test "$status" -eq 0
-          if ! grep -Eq 'INF [1-9][0-9]* commits scanned\.$' "$log"; then
-            echo "gitleaks did not report a scanned commit, so nothing was checked."
+          patches="$RUNNER_TEMP/history.patch"
+          if ! docker run --rm --volume "$GITHUB_WORKSPACE:/repo:ro" \
+            --entrypoint git "$GITLEAKS_IMAGE" -C /repo \
+            log -p -U0 --full-history --all --text --format=commit:%H >"$patches"; then
+            echo "git could not read the whole history, so the scan proves nothing."
+            exit 1
+          fi
+          expected=$(LC_ALL=C grep -a -E '^(commit:|diff --git |deleted file mode |@@ )' "$patches" |
+            awk '/^commit:/ { commit = $0 }
+                 /^diff --git / { deleted = 0 }
+                 /^deleted file mode / { deleted = 1 }
+                 /^@@ / && !deleted && !seen[commit]++ { count++ }
+                 END { print count + 0 }')
+          echo "git: $expected commits to scan."
+          if test "$expected" -eq 0 ||
+            ! grep -Eq "INF $expected commits scanned\.\$" "$log"; then
+            echo "gitleaks did not report exactly that many, so the scan proves nothing."
             exit 1
           fi
 

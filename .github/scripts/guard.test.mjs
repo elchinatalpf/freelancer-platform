@@ -572,37 +572,70 @@ describe("acceptance test 4: ci.yml keeps decision 1", () => {
   }
 });
 
-describe("acceptance test 4: a secret scan that read nothing fails", () => {
+describe("acceptance test 4: the secret scan must cover every commit", () => {
   // The script of the step that runs gitleaks, as Actions hands it to bash.
   function scanScript() {
     const text = readFileSync(
       new URL(".github/workflows/ci.yml", REPO_ROOT),
       "utf8",
     );
-    const runs = text.matchAll(/^ {8}run: (\||>-)\n((?: {10}.*\n)+)/gm);
-    for (const [, style, body] of runs) {
-      if (!body.includes("/gitleaks:")) continue;
-      const script = body.replace(/^ {10}/gm, "");
-      return style === "|" ? script : script.trim().replaceAll("\n", " ");
-    }
-    assert.fail("no run: block runs gitleaks");
+    const runs = text.matchAll(/^ {8}run: \|\n((?: {10}.*\n)+)/gm);
+    for (const [, body] of runs)
+      if (body.includes("--log-opts=")) return body.replace(/^ {10}/gm, "");
+    assert.fail("no run: | block runs the secret scan");
   }
 
-  // Runs that script with a stand-in docker, which logs `log` and exits `status`.
-  function scan(log, status = 0) {
-    const dir = mkdtempSync(path.join(tmp, "scan-"));
-    writeFileSync(
-      path.join(dir, "docker"),
-      '#!/bin/sh\nprintf \'%s\\n\' "$FAKE_LOG" >&2\nexit "$FAKE_STATUS"\n',
-      { mode: 0o755 },
-    );
+  // Eight commits, of which gitleaks counts five: those whose patch adds or
+  // changes lines of a file that is not deleted.
+  function history() {
+    const repo = makeRepo(); // 1: the base commit
+    repo.write("a.txt", "a\n");
+    repo.commit("2: add a file");
+    rmSync(path.join(repo.dir, "a.txt"));
+    repo.commit("only delete it");
+    repo.commit("empty");
+    repo.git("switch", "-q", "-c", "side");
+    repo.write("side.txt", "side\n");
+    repo.commit("3: on a side branch");
+    repo.git("switch", "-q", "main");
+    repo.write("main.txt", "main\n");
+    repo.commit("4: on main");
+    repo.git("merge", "-q", "--no-ff", "-m", "merge", "side");
+    repo.git("switch", "-q", "-c", "unmerged");
+    repo.write("unmerged.txt", "unmerged\n");
+    repo.commit("5: on a branch that was never merged");
+    repo.git("switch", "-q", "main");
+    return repo;
+  }
+
+  // Stands in for docker: real git counts the commits of the throwaway repo, and
+  // in gitleaks' place it logs $FAKE_LOG and exits $FAKE_STATUS.
+  const DOCKER = `#!/bin/sh
+case " $* " in
+  *" --entrypoint git "*)
+    while [ "$1" != /repo ]; do shift; done
+    shift
+    exec git -C "$GITHUB_WORKSPACE" "$@" ;;
+  *)
+    printf '%s\\n' "$FAKE_LOG" >&2
+    exit "$FAKE_STATUS" ;;
+esac
+`;
+
+  function scan(log, { status = 0, repo = history() } = {}) {
+    const bin = mkdtempSync(path.join(tmp, "scan-"));
+    writeFileSync(path.join(bin, "docker"), DOCKER, { mode: 0o755 });
     const result = spawnSync("bash", ["-e", "-c", scanScript()], {
-      cwd: dir,
+      cwd: repo.dir,
       env: {
         ...ENV,
-        PATH: `${dir}${path.delimiter}${ENV.PATH}`,
-        GITHUB_WORKSPACE: dir,
-        RUNNER_TEMP: dir,
+        // The developer's own git settings must not change the count.
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_NOSYSTEM: "1",
+        PATH: `${bin}${path.delimiter}${ENV.PATH}`,
+        GITHUB_WORKSPACE: repo.dir,
+        RUNNER_TEMP: bin,
+        GITLEAKS_IMAGE: "stand-in",
         FAKE_LOG: log,
         FAKE_STATUS: String(status),
       },
@@ -619,20 +652,32 @@ describe("acceptance test 4: a secret scan that read nothing fails", () => {
     messages.map((message) => `3:04PM INF ${message}`).join("\n");
   const scanned = (commits) =>
     logged(`${commits} commits scanned.`, "no leaks found");
+  const unproven = /the scan proves nothing/;
 
-  for (const commits of [1, 10, 205]) {
-    it(`passes when ${commits} were scanned and no key was found`, () =>
-      passes(scan(scanned(commits))));
+  it("passes when gitleaks scanned as many commits as git has to scan", () =>
+    passes(scan(scanned(5))));
+  // 4 is a partial scan, 8 is every commit, 15 ends in the right digit.
+  for (const commits of [0, 4, 6, 8, 15]) {
+    it(`fails when gitleaks reports ${commits} commits and git has 5`, () =>
+      fails(scan(scanned(commits)), unproven));
   }
-  it("fails when 0 commits were scanned", () =>
-    fails(scan(scanned(0)), /did not report a scanned commit/));
   it("fails when the commits line is missing", () =>
-    fails(scan(logged("no leaks found")), /did not report a scanned commit/));
+    fails(scan(logged("no leaks found")), unproven));
   it("fails when the commits line has another form", () =>
-    fails(
-      scan(logged("commits scanned: 31")),
-      /did not report a scanned commit/,
-    ));
+    fails(scan(logged("commits scanned: 5")), unproven));
   it("fails when gitleaks fails, whatever it scanned", () =>
-    fails(scan(scanned(31), 1)));
+    fails(scan(scanned(5), { status: 1 })));
+  it("fails when git cannot read the whole history", () => {
+    const repo = history();
+    const blob = repo.git("rev-parse", "main:main.txt");
+    rmSync(
+      path.join(repo.dir, ".git/objects", blob.slice(0, 2), blob.slice(2)),
+    );
+    fails(scan(scanned(5), { repo }), unproven, /git could not read/);
+  });
+  it("fails when there is no commit at all", () => {
+    const dir = mkdtempSync(path.join(tmp, "no-commits-"));
+    execFileSync("git", ["init", "-q", dir], { env: ENV });
+    fails(scan(scanned(0), { repo: { dir } }), unproven);
+  });
 });
