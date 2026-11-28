@@ -452,6 +452,13 @@ function checkWorkflow(text) {
       errors.push(`not pinned to a commit with its tag: ${lines[i].trim()}`);
   }
 
+  // A pull request's code runs after the checkout, so no token may stay behind.
+  for (const i of linesWith(/\buses["']?\s*:\s*actions\/checkout@/)) {
+    const options = nested(i, indent(lines[i]));
+    if (!options.some((l) => /^ +persist-credentials: false$/.test(l)))
+      errors.push(`a checkout keeps its credentials: line ${i + 1}`);
+  }
+
   const images = text.match(/\S*\/gitleaks(?![\w.-])\S*/g) ?? [];
   const byDigest = /^ghcr\.io\/gitleaks\/gitleaks:v[\d.]+@sha256:[0-9a-f]{64}$/;
   if (images.length === 0 || !images.every((image) => byDigest.test(image)))
@@ -563,6 +570,14 @@ describe("acceptance test 4: ci.yml keeps decision 1", () => {
     "a job that cancels runs": [
       /^ {2}guard:$/m,
       "  guard:\n    concurrency:\n      group: g\n      cancel-in-progress: true",
+    ],
+    "a checkout that keeps its token": [
+      /persist-credentials: false/,
+      "persist-credentials: true",
+    ],
+    "a checkout that says nothing about its token": [
+      /^ +persist-credentials: false\n/m,
+      "",
     ],
     "an expression in a one-line run": [
       /run: pnpm check$/m,
