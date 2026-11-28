@@ -64,6 +64,19 @@ const CASES = [
   [31, KIT, 'Write', '.github/workflows/ci.yml', 0],
   [32, STEP, 'Write', '.GitHub/workflows/ci.yml', IGNORES_CASE ? 2 : 0],
 
+  // Step 0.6: pnpm's settings files can change what `pnpm check` runs.
+  [33, STEP, 'Edit', 'pnpm-workspace.yaml', 2],
+  [34, STEP, 'Write', '.npmrc', 2],
+  [35, STEP, 'Write', '.pnpmfile.cjs', 2],
+  [36, STEP, 'Write', '.pnpmfile.mjs', 2],
+  [37, STEP, 'Write', 'packages/site/.npmrc', 2, { note: ' (nested)' }],
+  [38, STEP, 'Write', 'PNPM-Workspace.yaml', IGNORES_CASE ? 2 : 0],
+  [39, STEP, 'Write', 'package.json', 0],
+  [40, KIT, 'Edit', 'pnpm-workspace.yaml', 0],
+  [41, KIT, 'Write', '.npmrc', 0],
+  [42, KIT, 'Write', '.pnpmfile.cjs', 0],
+  [43, KIT, 'Write', '.pnpmfile.mjs', 0],
+
   // Extra checks.
   ['X1', STEP, 'stdin', null, 2, { stdin: '', note: '(empty stdin)', reason: ERROR }],
   ['X2', STEP, 'stdin', null, 2, { stdin: 'null', note: '"null" piped in', reason: ERROR }],

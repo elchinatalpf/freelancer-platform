@@ -196,6 +196,18 @@ describe("acceptance test 2: branch rules", () => {
     rejected("redteam/phase-1", "tests/unit/a.test.ts");
     rejected("redteam/phase-1", "tests/security-notes.md");
   });
+  for (const name of [
+    "pnpm-workspace.yaml",
+    ".npmrc",
+    ".pnpmfile.cjs",
+    ".pnpmfile.mjs",
+  ]) {
+    it(`${name} fails on step/ at any depth and passes on kit/`, () => {
+      for (const file of [name, `src/x/${name}`, name.toUpperCase()])
+        rejected("step/1.1-x", file);
+      allowed("kit/x", name, `docs/${name}`);
+    });
+  }
   it("kit/ fails on anything under tests/, in any case", () => {
     rejected("kit/x", "tests/unit/a.test.ts");
     rejected("kit/x", "Src/a.ts");
@@ -308,6 +320,20 @@ describe("acceptance test 3: pull requests in throwaway repos", () => {
       assert.ok(result.output.includes(`"${file}"`), result.output);
     });
   }
+
+  it("a scriptShell added to pnpm-workspace.yaml fails on step/ only", () => {
+    const files = { "pnpm-workspace.yaml": "engineStrict: true\n" };
+    const change = (repo) =>
+      repo.write(
+        "pnpm-workspace.yaml",
+        "engineStrict: true\nscriptShell: /usr/bin/true\n",
+      );
+    fails(
+      runGuard(pullRequest("step/1.1-x", change, files)),
+      /may not change "pnpm-workspace\.yaml"/,
+    );
+    passes(runGuard(pullRequest("kit/x", change, files)));
+  });
 
   it("a push checks only the pinned scripts", () => {
     // HEAD is a plain commit that changes tests/security/: no path rule applies.

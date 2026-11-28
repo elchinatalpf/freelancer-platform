@@ -18,7 +18,18 @@ const within = (file, folder) =>
   file === folder || file.startsWith(`${folder}/`);
 
 const STEP_FOLDERS = [".claude", ".github", "docs/adr", "tests/security"];
-const STEP_NAMES = [".mcp.json", "claude.local.md", "claude.md"]; // at any depth
+// These names count at any depth.
+const STEP_NAMES = [
+  ".mcp.json",
+  "claude.local.md",
+  "claude.md",
+  // pnpm reads these, and each can change what a script runs, so that a failing
+  // `pnpm check` exits 0.
+  "pnpm-workspace.yaml",
+  ".npmrc",
+  ".pnpmfile.cjs",
+  ".pnpmfile.mjs",
+];
 const KIT_FOLDERS = ["src", "tests"];
 const REDTEAM_PREFIXES = ["docs/gates/", "tests/security/"];
 
