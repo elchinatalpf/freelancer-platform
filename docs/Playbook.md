@@ -260,7 +260,7 @@ Four layers check the agent's work. The first two run on every PR; the other two
 
 **Why these rules.** A finding that must arrive as a failing test filters out false alarms and stays as a regression test. The builder cannot edit `tests/security/`, so it cannot weaken a security test to get green (INFERENCE). The reviewer runs on a different model, in a fresh context, from the one that built the code, so the work is not grading itself. For the Phase 1 and Phase 6 gates, a red-team pass from another vendor's model adds different blind spots (INFERENCE).
 
-**What you read on each PR.** The summary, the "how this works" note, the CI result, the reviewer's verdict, and the preview. Read the diff itself whenever it touches a migration, `src/server/`, `proxy.ts`, the webhook handler, `tests/security/`, `.claude/` or `.github/`. Those are the paths where a quiet mistake costs the most.
+**What you read on each PR.** The summary, the "how this works" note, the CI result, the reviewer's verdict, and the preview. Read the diff itself whenever it touches a migration, `src/server/`, `proxy.ts`, the webhook handler, `tests/security/`, `.claude/`, `.github/` or a pnpm settings file (`pnpm-workspace.yaml`, `.npmrc`, `.pnpmfile.cjs`, `.pnpmfile.mjs`). Those are the paths where a quiet mistake costs the most.
 
 ## Sources
 
