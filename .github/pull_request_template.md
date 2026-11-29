@@ -10,7 +10,8 @@ Step <id> · Closes #<issue>
 
 ## Risk
 Touches a migration, src/server/, proxy.ts, the webhook handler, tests/security/,
-.claude/ or .github/? Name which, or write "none".
+.claude/, .github/ or a pnpm settings file (pnpm-workspace.yaml, .npmrc,
+.pnpmfile.cjs, .pnpmfile.mjs)? Name which, or write "none".
 
 ## Reviewer verdict
 (link to the reviewer's comment)
