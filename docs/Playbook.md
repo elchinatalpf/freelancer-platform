@@ -25,7 +25,7 @@ You steer, Claude Code builds, and GitHub keeps the record. Every step below bec
 
 ## Where we are
 
-**Now:** Phase 0, steps 0.1 to 0.6 are done. 0.7 (Vercel) is next and not started. A repository ruleset makes changes to `main` go through a pull request and requires `ci-ok` from an up-to-date branch. Secret scanning with push protection and Dependabot alerts are on too. Last updated Nov 29, 2026.
+**Now:** Phase 0, steps 0.1 to 0.6 are done. 0.7 (Vercel) is in progress: its spec, `docs/specs/0.7.md` ([issue #13](https://github.com/elchinatalpf/freelancer-platform/issues/13)), waits for your review and for your answer to its open question, how Production gets `APP_URL` before the first build. After the spec merges, you import the project in Vercel (the spec's owner steps 1 to 6), then Claude builds on `step/0.7-vercel-build`. A repository ruleset makes changes to `main` go through a pull request and requires `ci-ok` from an up-to-date branch. Secret scanning with push protection and Dependabot alerts are on too. Last updated Nov 29, 2026.
 
 Move this line forward every time a step changes status. Phase status comes from its step table: a phase is Done only after its gate checklist is ticked.
 
@@ -102,7 +102,7 @@ A new repo that deploys a health check, with CI and the agent guardrails in plac
 | 0.4 | On a kit/ branch, add the agent kit from the Agent kit tab: `CLAUDE.md`, `.claude/` settings, hooks, agents and skills, `docs/adr/` with ADR #1–10, the spec and PR templates | Sonnet | `/status` runs, and an edit to `tests/security/` is blocked | Done | [PR #2](https://github.com/elchinatalpf/freelancer-platform/pull/2); follow-ups [#3](https://github.com/elchinatalpf/freelancer-platform/pull/3) and [#6](https://github.com/elchinatalpf/freelancer-platform/pull/6) |
 | 0.5 | Quality tooling: Vitest, Playwright, ESLint rules (database client only under `src/server/`), Prettier, knip, Stryker for the mutation tests run at gates, one `pnpm check` script | Sonnet | `pnpm check` runs typecheck, lint and tests in one command | Done | [PR #7](https://github.com/elchinatalpf/freelancer-platform/pull/7), merged Nov 25; spec [PR #5](https://github.com/elchinatalpf/freelancer-platform/pull/5), [issue #4](https://github.com/elchinatalpf/freelancer-platform/issues/4) |
 | 0.6 | CI on GitHub Actions: frozen install, `pnpm check`, Playwright smoke test, dependency audit, secret scan, a Postgres service container; branch protection on `main` | Sonnet | A PR shows green checks and `main` refuses direct pushes | Done | [PR #11](https://github.com/elchinatalpf/freelancer-platform/pull/11), merged Nov 28, first run on `main` green, `ci-ok` required since Nov 27; follow-up [PR #12](https://github.com/elchinatalpf/freelancer-platform/pull/12); spec [PR #10](https://github.com/elchinatalpf/freelancer-platform/pull/10), [issue #9](https://github.com/elchinatalpf/freelancer-platform/issues/9) |
-| 0.7 | Connect Vercel: preview deployment per PR, environment variables per environment | You + Sonnet | The PR shows a preview link and `/api/health` answers on `<app>.vercel.app` | Not started |  |
+| 0.7 | Connect Vercel: preview deployment per PR, environment variables per environment | You + Sonnet | The PR shows a preview link and `/api/health` answers on `<app>.vercel.app` | In progress | Spec written Nov 29, [issue #13](https://github.com/elchinatalpf/freelancer-platform/issues/13); one open question for you |
 
 **Phase 0 gate**
 
