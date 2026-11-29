@@ -498,6 +498,10 @@ function checkWorkflow(text) {
       const body = nested(start + 1 + offset);
       if (!body.some((l) => /^ {4}timeout-minutes: \d+$/.test(l)))
         errors.push(`job ${name} has no timeout`);
+      // On a shallow clone git and gitleaks both count one commit and agree, so
+      // the scan would pass without reading the history.
+      if (name === "secrets" && !body.includes("          fetch-depth: 0"))
+        errors.push("the secret scan does not fetch the whole history");
     });
   }
   if (jobs.length === 0) errors.push("no job found");
@@ -578,6 +582,14 @@ describe("acceptance test 4: ci.yml keeps decision 1", () => {
     "a checkout that says nothing about its token": [
       /^ +persist-credentials: false\n/m,
       "",
+    ],
+    "a shallow checkout for the scan": [
+      /(?<=^ {2}secrets:\n[\s\S]{0,300}?)^ {10}fetch-depth: 0\n/m,
+      "",
+    ],
+    "a scan of only the latest commits": [
+      /(?<=^ {2}secrets:\n[\s\S]{0,300}?)fetch-depth: 0$/m,
+      "fetch-depth: 50",
     ],
     "an expression in a one-line run": [
       /run: pnpm check$/m,
