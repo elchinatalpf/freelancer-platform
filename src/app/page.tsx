@@ -1,4 +1,11 @@
+import type { Metadata } from "next";
 import { getHealth } from "@/features/health/get-health";
+
+// Resolved against metadataBase, which the root layout builds from APP_URL. Set
+// on this page only: from the layout, every later page would inherit it.
+export const metadata: Metadata = {
+  alternates: { canonical: "/" },
+};
 
 export default function HomePage() {
   const { status } = getHealth();
