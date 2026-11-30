@@ -25,7 +25,7 @@ You steer, Claude Code builds, and GitHub keeps the record. Every step below bec
 
 ## Where we are
 
-**Now:** Phase 0, steps 0.1 to 0.6 are done. 0.7 (Vercel) is in review: the project is imported in Vercel (the spec's owner steps 1 to 6, Nov 29) and the build is [PR #15](https://github.com/elchinatalpf/freelancer-platform/pull/15). Once Claude has posted tests 1 to 4 and 7 there, you do step 9 (test 6's Preview and Development checks, review, merge); tests 5 and 6 then run on production. A repository ruleset makes changes to `main` go through a pull request and requires `ci-ok` from an up-to-date branch. Secret scanning with push protection and Dependabot alerts are on too. Last updated Nov 29, 2026.
+**Now:** Phase 0, steps 0.1 to 0.6 are done. 0.7 (Vercel) is in review: the project is imported in Vercel (the spec's owner steps 1 to 6, Nov 29) and the build is [PR #15](https://github.com/elchinatalpf/freelancer-platform/pull/15). Your test 6 checks of Preview and Development passed (Nov 30); the other results are on the PR. After you squash-merge it, Claude runs step 10 (tests 5 and 6 on production), and 0.7 is marked Done only once that passes. A repository ruleset makes changes to `main` go through a pull request and requires `ci-ok` from an up-to-date branch. Secret scanning with push protection and Dependabot alerts are on too. Last updated Nov 30, 2026.
 
 Move this line forward every time a step changes status. Phase status comes from its step table: a phase is Done only after its gate checklist is ticked.
 
