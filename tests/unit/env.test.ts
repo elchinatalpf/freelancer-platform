@@ -18,12 +18,16 @@ function importEnv(appUrl: string | undefined) {
 
 describe("APP_URL", () => {
   it.each([
-    ["unset", undefined],
-    ["empty", ""],
-    ["a host without a scheme", "freelancer-platform-rouge.vercel.app"],
-  ])("stops the import when it is %s", async (_, value) => {
+    ["unset", undefined, "Invalid input: expected string, received undefined"],
+    ["empty", "", "Invalid URL"],
+    [
+      "a host without a scheme",
+      "freelancer-platform-rouge.vercel.app",
+      "Invalid URL",
+    ],
+  ])("stops the import when it is %s", async (_, value, reason) => {
     await expect(importEnv(value)).rejects.toThrow(
-      /Invalid environment variables.*\n {2}- APP_URL: /,
+      `Invalid environment variables (see .env.example):\n  - APP_URL: ${reason}`,
     );
   });
 
