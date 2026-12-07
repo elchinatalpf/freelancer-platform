@@ -57,12 +57,24 @@ const nestedKitRepo = (repo) => {
 };
 const worktree = (branch) => (repo) => git(repo, 'worktree', 'add', '-q', '-b', branch, '../wt');
 const rootAlias = (repo) => symlinkSync(repo, path.join(repo, '..', 'alias'));
+// A tag with the branch's name, so the short name means two refs.
+const sameNameTag = (repo) => git(repo, 'update-ref', `refs/tags/${KIT}`, 'HEAD');
+const detach = (repo) => git(repo, 'checkout', '-q', '--detach');
+const notARepo = (repo) => rmSync(path.join(repo, '.git'), { recursive: true });
+// A tool input with both path keys, each a path in the project.
+const bothKeys = (filePath, notebookPath) => (repo) =>
+  JSON.stringify({
+    tool_name: 'NotebookEdit',
+    tool_input: { file_path: path.join(repo, filePath), notebook_path: path.join(repo, notebookPath) },
+  });
+const toolInput = (value) => JSON.stringify({ tool_name: 'Write', tool_input: value });
 
 // [id, branch, tool, target, expected exit, options]
 // target is relative to the project, or absolute; null sends no path.
 // Options: setup(repo) prepares the repo; `project` and `cwd` are folders as seen
 // from the repo (project: null leaves CLAUDE_PROJECT_DIR unset); `raw` sends the
-// target as written, and may be a function of the repo's path.
+// target as written, and may be a function of the repo's path. `stdin` replaces
+// the whole input, and may be such a function too; `env` adds variables.
 const CASES = [
   [1, STEP, 'Write', 'tests/security/probe.test.ts', 2],
   [2, STEP, 'Edit', 'tests/security/existing.test.ts', 2],
@@ -80,7 +92,7 @@ const CASES = [
   [14, STEP, 'Write', '../outside/notes.txt', 2, { note: ' (outside project)' }],
   [15, STEP, 'NotebookEdit', 'tests/security/attack.ipynb', 2, { note: ' (notebook_path)' }],
   [16, STEP, 'NotebookEdit', 'notebooks/analysis.ipynb', 0, { note: ' (notebook_path)' }],
-  [17, STEP, 'Write', null, 0, { note: '(no path)' }],
+  [17, STEP, 'Write', null, 2, { note: '(no path)' }],
   [18, KIT, 'Write', '.claude/settings.json', 0],
   [19, KIT, 'Write', 'docs/adr/0004-read-write-path.md', 0],
   [20, KIT, 'Write', 'CLAUDE.md', 0],
@@ -120,7 +132,7 @@ const CASES = [
   // Extra checks.
   ['X1', STEP, 'stdin', null, 2, { stdin: '', note: '(empty stdin)', reason: ERROR }],
   ['X2', STEP, 'stdin', null, 2, { stdin: 'null', note: '"null" piped in', reason: ERROR }],
-  ['X3', STEP, 'Write', 'src/a.ts', 2, { note: ', repo has no commits', commit: false, reason: ERROR }],
+  ['X3', STEP, 'Write', 'src/a.ts', 0, { note: ', repo has no commits', commit: false }],
   ['X4', STEP, 'Write', '.Claude/settings.json', IGNORES_CASE ? 2 : 0],
   ['X5', STEP, 'Write', 'Claude.md', IGNORES_CASE ? 2 : 0],
   ['X6', RED, 'Write', 'Tests/Security/x.ts', IGNORES_CASE ? 0 : 2],
@@ -229,6 +241,38 @@ const CASES = [
   [96, STEP, 'Write', 'tests/\u017fecurity/new.test.ts', FOLDED, { note: ' (no folder yet)' }],
   [97, STEP, 'Write', '.mcp.j\u017fon', FOLDED],
   [98, STEP, 'Write', 'T\u017fCONFIG.json', FOLDED],
+
+  // Review of PR #54. SHOULD 1: no usable path blocks, and both keys are judged.
+  [99, STEP, 'stdin', null, 2, { stdin: toolInput({}), note: '{"tool_input":{}}' }],
+  [100, STEP, 'stdin', null, 2, { stdin: toolInput({ file_path: 1 }), note: '{"file_path":1}' }],
+  [101, STEP, 'stdin', null, 2, { stdin: toolInput({ file_path: '' }), note: '{"file_path":""}' }],
+  [102, STEP, 'stdin', null, 2, {
+    stdin: bothKeys('src/ok.ipynb', '.claude/x.ipynb'), note: 'both keys, notebook_path protected',
+  }],
+  [103, STEP, 'stdin', null, 2, {
+    stdin: bothKeys('.claude/x.ipynb', 'src/ok.ipynb'), note: 'both keys, file_path protected',
+  }],
+  [104, STEP, 'stdin', null, 0, { stdin: bothKeys('src/a.ipynb', 'src/b.ipynb'), note: 'both keys, both fine' }],
+
+  // SHOULD 2: only a whole ".." part blocks, and a dangling folder link is followed.
+  [105, STEP, 'Write', 'src/a..b.ts', 0],
+  [106, STEP, 'Write', 'src/foo..bar/x.ts', 0],
+  [107, STEP, 'Write', 'src/d/x.ts', 2, {
+    note: ' -> outside (dangling folder)', setup: (r) => link(r, 'src/d', '../../nowhere'),
+  }],
+
+  // NIT 1: a project folder that is not there. NIT 2: no GIT_* reaches git.
+  [108, STEP, 'Write', 'src/a.ts', 2, { note: ', project dir missing', project: '../missing' }],
+  [109, STEP, 'Write', 'src/a.ts', 0, {
+    note: ', bad GIT_CONFIG_PARAMETERS', env: { GIT_CONFIG_PARAMETERS: "'bad" },
+  }],
+
+  // NIT 3: the branch is HEAD's own name; a detached HEAD gets the step/ rules.
+  [110, KIT, 'Write', '.claude/settings.json', 0, { note: ' (tag of the same name)', setup: sameNameTag }],
+  [111, KIT, 'Write', '.claude/settings.json', 2, { note: ' (detached HEAD)', setup: detach }],
+  [112, KIT, 'Write', 'src/a.ts', 0, { note: ' (detached HEAD)', setup: detach }],
+  [113, STEP, 'Write', '.claude/settings.json', 2, { note: ', repo has no commits', commit: false }],
+  [114, STEP, 'Write', 'src/a.ts', 2, { note: ', not a git repository', setup: notARepo, reason: ERROR }],
 ];
 
 // Parity: for these paths the hook answers as the guard's checkPaths does, on all
@@ -303,13 +347,16 @@ try {
     }
     // path.resolve keeps a symlinked project as spelled.
     const project = path.resolve(repo, options.project ?? '.');
-    const env = { ...ENV, CLAUDE_PROJECT_DIR: project };
+    const env = { ...ENV, ...options.env, CLAUDE_PROJECT_DIR: project };
     if (options.relativeProject) env.CLAUDE_PROJECT_DIR = options.project;
     if (options.project === null) delete env.CLAUDE_PROJECT_DIR;
     const result = spawnSync(process.execPath, [HOOK], {
       cwd: path.resolve(repo, options.cwd ?? '.'),
       env,
-      input: options.stdin ?? hookInput(repo, project, tool, target, options.raw),
+      input:
+        typeof options.stdin === 'function'
+          ? options.stdin(repo)
+          : (options.stdin ?? hookInput(repo, project, tool, target, options.raw)),
       encoding: 'utf8',
     });
     const stderr = result.stderr ?? '';
