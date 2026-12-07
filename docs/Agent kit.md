@@ -35,12 +35,12 @@ tests/security/      red-team tests; protected
 - No raw HTML, script or embed blocks. Rich text renders on the server.
 - Never read or print .env files. Add a dependency only if the spec names it.
 - Branches: step/<id>-<slug> for features, redteam/phase-<n> for red-team tests,
-  kit/<slug> for .claude/, .github/, docs/adr/, CLAUDE.md, CLAUDE.local.md,
-  .mcp.json, pnpm settings (pnpm-workspace.yaml, .npmrc, .pnpmfile.cjs,
-  .pnpmfile.mjs) and what decides what the checks cover: ESLint, TypeScript,
-  Vitest, Vite, Playwright, Prettier and knip configs, .prettierignore,
-  .gitignore at any depth, and package.json's prettier, knip and eslintConfig
-  keys. A hook and CI enforce what each may edit.
+  kit/<slug> for .github/, docs/adr/ and, at any depth, .claude/, CLAUDE.md,
+  CLAUDE.local.md, .mcp.json and pnpm settings (pnpm-workspace.yaml, .npmrc,
+  .pnpmfile.cjs, .pnpmfile.mjs). kit/ also for what decides what the checks
+  cover: ESLint, TypeScript, Vitest, Vite, Playwright, Prettier and knip configs,
+  .prettierignore, .gitignore at any depth, and package.json's prettier, knip and
+  eslintConfig keys. A hook and CI enforce what each may edit.
 - If the spec conflicts with an ADR, stop and say so. Do not work around it.
 
 ## Definition of done
