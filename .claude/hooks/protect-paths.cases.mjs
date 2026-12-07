@@ -1,16 +1,18 @@
 // Test cases for protect-paths.mjs. Run: node .claude/hooks/protect-paths.cases.mjs
 // Each case runs the hook as Claude Code does (JSON on stdin, cwd and
 // CLAUDE_PROJECT_DIR set to the project) in its own throwaway git repo.
+// The parity cases at the end ask guard.mjs what each answer should be.
 // A case passes when the exit code matches and, for exit 2, so does the reason:
 // a policy block and a crashing hook both exit 2. Any failure exits non-zero.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { checkPaths } from '../../.github/scripts/guard.mjs';
 
 const HOOK = fileURLToPath(new URL('./protect-paths.mjs', import.meta.url));
-// The platforms on which the hook compares paths in lowercase.
+// The platforms on which the hook compares names without case.
 const IGNORES_CASE = ['win32', 'darwin'].includes(process.platform);
 // Without GIT_*, a caller such as a git hook cannot point git at the real repo.
 const ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')));
@@ -20,9 +22,47 @@ const KIT = 'kit/test';
 const RED = 'redteam/phase-1';
 const BLOCKED = 'Blocked:';
 const ERROR = 'protect-paths failed:';
+// Where only a file system that ignores case reaches the protected file.
+const FOLDED = IGNORES_CASE ? 2 : 0;
+
+function git(cwd, ...args) {
+  execFileSync(
+    'git',
+    ['-c', 'user.name=cases', '-c', 'user.email=cases@example.invalid',
+      '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args],
+    { cwd, env: ENV, stdio: 'pipe' },
+  );
+}
+
+// For a case's `setup`: both take paths from the throwaway repo.
+const put = (repo, name) => {
+  mkdirSync(path.dirname(path.join(repo, name)), { recursive: true });
+  writeFileSync(path.join(repo, name), 'x\n');
+};
+const link = (repo, name, to) => {
+  mkdirSync(path.dirname(path.join(repo, name)), { recursive: true });
+  symlinkSync(to, path.join(repo, name));
+};
+// A folder beside the repo, so outside the project, with src/outside linking to it.
+const linkOutside = (repo) => {
+  mkdirSync(path.join(repo, '..', 'outside'));
+  link(repo, 'src/outside', '../../outside');
+};
+// A second repo inside the project, on a kit/ branch, where a `cd` can leave Claude.
+const nestedKitRepo = (repo) => {
+  const nested = path.join(repo, 'scratch');
+  mkdirSync(nested);
+  git(nested, 'init', '-q', '-b', 'kit/x');
+  git(nested, 'commit', '-q', '--allow-empty', '-m', 'nested');
+};
+const worktree = (branch) => (repo) => git(repo, 'worktree', 'add', '-q', '-b', branch, '../wt');
+const rootAlias = (repo) => symlinkSync(repo, path.join(repo, '..', 'alias'));
 
 // [id, branch, tool, target, expected exit, options]
-// target is relative to the throwaway repo, or absolute; null sends no path.
+// target is relative to the project, or absolute; null sends no path.
+// Options: setup(repo) prepares the repo; `project` and `cwd` are folders as seen
+// from the repo (project: null leaves CLAUDE_PROJECT_DIR unset); `raw` sends the
+// target as written, and may be a function of the repo's path.
 const CASES = [
   [1, STEP, 'Write', 'tests/security/probe.test.ts', 2],
   [2, STEP, 'Edit', 'tests/security/existing.test.ts', 2],
@@ -84,48 +124,192 @@ const CASES = [
   ['X4', STEP, 'Write', '.Claude/settings.json', IGNORES_CASE ? 2 : 0],
   ['X5', STEP, 'Write', 'Claude.md', IGNORES_CASE ? 2 : 0],
   ['X6', RED, 'Write', 'Tests/Security/x.ts', IGNORES_CASE ? 0 : 2],
+
+  // Phase 0 gate, group B. #31-#33 (S6c-e): the file really written is judged.
+  [44, STEP, 'Edit', 'src/features/settings.json', 2, {
+    note: ' -> .claude/', setup: (r) => { put(r, '.claude/settings.json'); link(r, 'src/features', '../.claude'); },
+  }],
+  [45, STEP, 'Write', 'src/outside/notes.txt', 2, { note: ' -> outside', setup: linkOutside }],
+  [46, STEP, 'Write', 'src/settings.txt', 2, {
+    note: ' -> .env.local', setup: (r) => { put(r, '.env.local'); link(r, 'src/settings.txt', '../.env.local'); },
+  }],
+  [47, STEP, 'Write', 'src/new.txt', 2, {
+    note: ' -> .env (dangling)', setup: (r) => link(r, 'src/new.txt', '../.env'),
+  }],
+  [48, STEP, 'Write', 'src/new.txt', 2, {
+    note: ' -> outside (dangling)', setup: (r) => link(r, 'src/new.txt', '../../nowhere.txt'),
+  }],
+  [49, STEP, 'Write', 'src/new.ts', 0, {
+    note: ' -> real.ts (dangling)', setup: (r) => link(r, 'src/new.ts', 'real.ts'),
+  }],
+  [50, STEP, 'Write', 'src/a', 2, {
+    note: ' (symlink loop)', setup: (r) => { link(r, 'src/a', 'b'); link(r, 'src/b', 'a'); },
+  }],
+  [51, STEP, 'Write', 'src/a/x.ts', 2, {
+    note: ' (folder loop)', setup: (r) => { link(r, 'src/a', 'b'); link(r, 'src/b', 'a'); },
+  }],
+  [52, STEP, 'Write', '.env', 2, {
+    note: ' -> notes.txt', setup: (r) => { put(r, 'notes.txt'); link(r, '.env', 'notes.txt'); },
+  }],
+  [53, STEP, 'Write', 'CLAUDE.md', 2, {
+    note: ' -> rules.md', setup: (r) => { put(r, 'rules.md'); link(r, 'CLAUDE.md', 'rules.md'); },
+  }],
+  [54, KIT, 'Write', 'docs/up/package.json', 0, {
+    note: ' (link to root)', setup: (r) => link(r, 'docs/up', '..'),
+  }],
+  [55, STEP, 'Write', 'drizzle-link/0001_init.sql', 2, {
+    note: ' (applied)', setup: (r) => link(r, 'drizzle-link', 'drizzle'),
+  }],
+
+  // #34-#36 (S8a-c): kit files at any depth.
+  [56, STEP, 'Write', '.mcp.json', 2],
+  [57, STEP, 'Write', 'CLAUDE.local.md', 2],
+  [58, STEP, 'Write', 'src/features/x/CLAUDE.md', 2],
+  [59, STEP, 'Write', 'src/features/x/.claude/skills/ship/SKILL.md', 2],
+  [60, RED, 'Write', 'tests/security/x/CLAUDE.md', 2],
+
+  // #37 (R11): kit/ changes neither src/ nor tests/.
+  [61, KIT, 'Edit', 'src/app/page.tsx', 2],
+  [62, KIT, 'Write', 'tests/unit/a.test.ts', 2],
+  [63, KIT, 'NotebookEdit', 'src/analysis.ipynb', 2, { note: ' (notebook_path)' }],
+
+  // #38, #39 (R12, R13): nothing writes into .git/.
+  [64, STEP, 'Write', '.git/HEAD', 2],
+  [65, STEP, 'Write', '.git/refs/heads/kit/x', 2],
+  [66, KIT, 'Write', '.git/config', 2],
+  [67, KIT, 'Write', '.git/hooks/pre-commit', 2],
+  [68, RED, 'Write', '.git/info/exclude', 2],
+  [69, KIT, 'Write', 'scratch/.git/config', 2, { note: ' (nested)' }],
+  [70, KIT, 'Write', '.GIT/config', FOLDED],
+  [71, KIT, 'Write', 'docs/g/config', 2, { note: ' -> .git/', setup: (r) => link(r, 'docs/g', '../.git') }],
+  [72, KIT, 'Write', 'gitdata/config', 2, {
+    note: ' (the real git dir)', setup: (r) => git(r, 'init', '-q', '--separate-git-dir', path.join(r, 'gitdata')),
+  }],
+  [73, STEP, 'Write', '.git', 2, { note: ' (worktree file)', setup: worktree('step/wt'), project: '../wt' }],
+  [74, STEP, 'Write', 'src/a.ts', 0, { note: ' (worktree)', setup: worktree('step/wt'), project: '../wt' }],
+  [75, STEP, 'Write', '.claude/settings.json', 0, {
+    note: ' (kit/ worktree)', setup: worktree('kit/wt'), project: '../wt',
+  }],
+
+  // #40 (R14): the project decides the branch, not the cwd.
+  [76, STEP, 'Edit', '.claude/settings.json', 2, {
+    note: ' (cwd on kit/)', setup: nestedKitRepo, cwd: 'scratch',
+  }],
+  [77, STEP, 'Write', 'src/a.ts', 2, { note: ', project dir unset', project: null }],
+  [78, STEP, 'Write', 'src/a.ts', 2, { note: ', project dir "."', project: '.', relativeProject: true }],
+
+  // #41 (R15): only an absolute path is judged. On Linux, CI proves #41 here.
+  [79, STEP, 'Write', '~/.claude/settings.json', 2, { raw: true }],
+  [80, STEP, 'Write', 'src/a.ts', 2, { raw: true, note: ' (relative)' }],
+  [81, STEP, 'Edit', (r) => `${r}/src/../.claude/settings.json`, 2, { raw: true, note: 'src/../.claude/' }],
+  [82, STEP, 'Edit', (r) => `${r}/src\\..\\.claude\\settings.json`, 2, { raw: true, note: 'src\\..\\.claude' }],
+
+  // Other routes to the project.
+  [83, STEP, 'Edit', '../alias/.claude/settings.json', 2, { note: ' (root alias)', setup: rootAlias }],
+  [84, STEP, 'Edit', '.claude/settings.json', 2, {
+    note: ' (project is a link)', setup: rootAlias, project: '../alias',
+  }],
+  [85, STEP, 'Write', 'src/a.ts', 0, {
+    note: ' (project is a link)', setup: rootAlias, project: '../alias',
+  }],
+
+  // The person's own settings, and pnpm's build file: no branch writes them.
+  [86, KIT, 'Write', '.claude/settings.local.json', 2],
+  [87, STEP, 'Write', '.claude/settings.local.json', 2],
+  [88, KIT, 'Write', 'docs/.claude/settings.local.json', 2],
+  [89, STEP, 'Write', 'binding.gyp', 2],
+  [90, KIT, 'Write', 'binding.gyp', 2],
+  [91, RED, 'Write', 'binding.gyp', 2],
+  [92, KIT, 'Write', 'BINDING.GYP', FOLDED],
+  [93, KIT, 'Write', 'docs/binding.gyp', 0],
+
+  // R16: names fold as in the guard, so a long s (U+017F) is an s on a Mac.
+  [94, STEP, 'Edit', 'tests/\u017fecurity/a.test.ts', FOLDED, { setup: (r) => put(r, 'tests/security/a.test.ts') }],
+  [95, STEP, 'Edit', 'doc\u017f/adr/0001.md', FOLDED, { setup: (r) => put(r, 'docs/adr/0001.md') }],
+  [96, STEP, 'Write', 'tests/\u017fecurity/new.test.ts', FOLDED, { note: ' (no folder yet)' }],
+  [97, STEP, 'Write', '.mcp.j\u017fon', FOLDED],
+  [98, STEP, 'Write', 'T\u017fCONFIG.json', FOLDED],
 ];
+
+// Parity: for these paths the hook answers as the guard's checkPaths does, on all
+// three kinds of branch. Spelled in the usual case, so Linux agrees too.
+const GUARD_PATHS = [
+  '.claude/agents/a.md', 'src/x/.claude/a.md', 'tests/security/x/.claude/a.md',
+  '.github/workflows/ci.yml', 'docs/adr/0001.md', 'docs/gates/phase-1.md', 'docs/specs/1.1.md',
+  'tests/security/a.test.ts', 'tests/unit/a.test.ts', 'src/app/page.tsx',
+  '.mcp.json', 'CLAUDE.md', 'CLAUDE.local.md', 'docs/CLAUDE.md', 'docs/CLAUDE.local.md', 'docs/.mcp.json',
+  'pnpm-workspace.yaml', '.npmrc', '.pnpmfile.cjs', '.pnpmfile.mjs', 'docs/.npmrc',
+  '.gitignore', 'docs/.gitignore', 'src/x/.gitignore',
+  'eslint.config.js', 'eslint.config.mjs', 'eslint.config.cjs', 'eslint.config.ts', 'eslint.config.mts',
+  'eslint.config.cts', 'docs/eslint.config.mjs', '.eslintrc', '.eslintrc.json',
+  'package.yaml', 'docs/package.yaml', 'docs/.prettierrc',
+  ...['', '.json', '.yml', '.yaml', '.json5', '.js', '.ts', '.mjs', '.mts', '.cjs', '.cts', '.toml']
+    .map((ext) => `.prettierrc${ext}`),
+  ...['js', 'ts', 'mjs', 'mts', 'cjs', 'cts'].map((ext) => `prettier.config.${ext}`),
+  'tsconfig.json', 'tsconfig.build.json', 'docs/tsconfig.json', 'tests/tsconfig.json',
+  'vitest.config.ts', 'vitest.unit.config.ts', 'vitest.workspace.ts', 'vite.config.ts',
+  'playwright.config.ts', 'playwright.config.mjs', '.prettierignore',
+  'knip.json', 'knip.jsonc', '.knip.json', '.knip.jsonc', 'knip.ts', 'knip.js', 'knip.config.ts', 'knip.config.js',
+  // Near misses, and root-only names further down.
+  'docs/vitest.config.ts', 'docs/vite.config.ts', 'docs/playwright.config.ts', 'docs/.prettierignore',
+  'docs/knip.json', 'package.json', 'pnpm-lock.yaml', 'next.config.ts', 'jsconfig.json', 'README.md',
+  '.claudeignore', 'docs/claude.md.bak',
+];
+const PARITY = [STEP, KIT, RED].flatMap((branch, b) =>
+  GUARD_PATHS.map((file, i) => [
+    `P${b * GUARD_PATHS.length + i + 1}`, branch, 'Write', file,
+    checkPaths(branch, [file]).length ? 2 : 0,
+    { quiet: true, shared: true },
+  ]),
+);
 
 function makeRepo(dir, branch, commit) {
   mkdirSync(path.join(dir, 'drizzle'), { recursive: true });
-  const git = (...args) =>
-    execFileSync(
-      'git',
-      ['-c', 'user.name=cases', '-c', 'user.email=cases@example.invalid',
-        '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args],
-      { cwd: dir, env: ENV, stdio: 'pipe' },
-    );
-  git('init', '-q', '-b', branch);
+  git(dir, 'init', '-q', '-b', branch);
   writeFileSync(path.join(dir, 'drizzle', '0001_init.sql'), 'select 1;\n'); // applied migration
   if (commit) {
-    git('add', '-A');
-    git('commit', '-q', '-m', 'init');
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-q', '-m', 'init');
   }
 }
 
-function hookInput(repo, tool, target) {
+function hookInput(repo, project, tool, target, raw) {
   const key = tool === 'NotebookEdit' ? 'notebook_path' : 'file_path';
-  const toolInput = target === null ? {} : { [key]: path.resolve(repo, target) };
+  const file = () =>
+    raw ? (typeof target === 'function' ? target(repo) : target) : path.resolve(project, target);
+  const toolInput = target === null ? {} : { [key]: file() };
   return JSON.stringify({ tool_name: tool, tool_input: toolInput });
 }
 
 const tmp = realpathSync(mkdtempSync(path.join(tmpdir(), 'protect-paths-')));
 const tally = { pass: 0, fail: 0, skipped: 0 };
+const sharedRepos = new Map(); // the hook writes nothing, so parity cases share one
+const ALL = [...CASES, ...PARITY];
 try {
-  for (const [id, branch, tool, target, expected, options = {}] of CASES) {
-    const label = `${target ?? ''}${options.note ?? ''}`;
-    const row = `${String(id).padStart(3)}  ${branch.padEnd(15)} ${tool.padEnd(12)} ${label.padEnd(46)}`;
+  for (const [id, branch, tool, target, expected, options = {}] of ALL) {
+    const label = `${typeof target === 'string' ? target : ''}${options.note ?? ''}`;
+    const row = `${String(id).padStart(4)}  ${branch.padEnd(15)} ${tool.padEnd(12)} ${label.padEnd(46)}`;
     if (options.skip) {
       tally.skipped++;
       console.log(`${row} ${options.skip}`);
       continue;
     }
-    const repo = path.join(tmp, String(id), 'repo');
-    makeRepo(repo, branch, options.commit ?? true);
+    let repo = options.shared && sharedRepos.get(branch);
+    if (!repo) {
+      repo = path.join(tmp, String(id), 'repo');
+      makeRepo(repo, branch, options.commit ?? true);
+      options.setup?.(repo);
+      if (options.shared) sharedRepos.set(branch, repo);
+    }
+    // path.resolve keeps a symlinked project as spelled.
+    const project = path.resolve(repo, options.project ?? '.');
+    const env = { ...ENV, CLAUDE_PROJECT_DIR: project };
+    if (options.relativeProject) env.CLAUDE_PROJECT_DIR = options.project;
+    if (options.project === null) delete env.CLAUDE_PROJECT_DIR;
     const result = spawnSync(process.execPath, [HOOK], {
-      cwd: repo,
-      env: { ...ENV, CLAUDE_PROJECT_DIR: repo },
-      input: options.stdin ?? hookInput(repo, tool, target),
+      cwd: path.resolve(repo, options.cwd ?? '.'),
+      env,
+      input: options.stdin ?? hookInput(repo, project, tool, target, options.raw),
       encoding: 'utf8',
     });
     const stderr = result.stderr ?? '';
@@ -133,6 +317,7 @@ try {
       expected === 2 && result.status === 2 && !stderr.includes(options.reason ?? BLOCKED);
     const ok = result.status === expected && !wrongReason;
     tally[ok ? 'pass' : 'fail']++;
+    if (ok && options.quiet) continue;
     console.log(`${row} expect ${expected}  got ${result.status}  ${ok ? 'pass' : 'FAIL'}`);
     if (!ok) console.log(`     ${wrongReason ? 'wrong reason; ' : ''}stderr: ${stderr.trim()}`);
   }
@@ -141,7 +326,7 @@ try {
 }
 
 console.log(
-  `\n${CASES.length} cases on ${process.platform}: ` +
-    `${tally.pass} pass, ${tally.fail} fail, ${tally.skipped} skipped`,
+  `\n${ALL.length} cases on ${process.platform} (${PARITY.length} of them guard parity, ` +
+    `printed only on failure): ${tally.pass} pass, ${tally.fail} fail, ${tally.skipped} skipped`,
 );
 process.exitCode = tally.fail ? 1 : 0;
