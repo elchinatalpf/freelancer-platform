@@ -59,6 +59,8 @@ Rule: the done-gate checks the project itself, treats anything it cannot read as
 - git and `pnpm check` run in `CLAUDE_PROJECT_DIR`; an unset value blocks (R24).
 - Before running `pnpm check`, it imports `checkScripts` from `.github/scripts/guard.mjs` and runs it on the project's `package.json` and `.github/check-script.txt`. A mismatch, or a missing pin file, blocks with the messages (S7a). With A merged, this also catches lifecycle scripts.
 - It also calls `checkRootFiles` from guard.mjs (merged in #53) on the root's file names, so a root `binding.gyp` blocks locally too (added after the spec, 2026-12-07).
+- On every stop, changed or not, and before the pins and the hashes: on a branch that is not kit/, a tracked file under `.claude/` that differs from HEAD, staged or not, blocks and is named (added after the spec, 2026-12-07).
+- Likewise, on every branch: `.claude/settings.json`, `.claude/settings.local.json` or `~/.claude/settings.json` that sets `"disableAllHooks": true`, or exists and is not valid JSON, blocks and is named (added after the spec, 2026-12-07).
 - If `origin/main` is missing or the diff fails, the branch counts as changed (S7b).
 - Tamper check (decision 9): just before and just after `pnpm check`, it hashes every file under `.claude/`, `.git/config`, every file under `.git/hooks/` and `.git/info/`, and `~/.claude/settings.json`. A file that was added, removed or changed blocks, and the message names each changed path. A missing file counts as a state of its own, so creating one is a change. This runs even when `pnpm check` passes.
 - New files count even when `.git/info/exclude`, the global excludes file or an untracked `.gitignore` hides them. Only `.gitignore` files committed at HEAD can hide a file (R22).
