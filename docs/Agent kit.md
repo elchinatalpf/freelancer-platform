@@ -34,10 +34,14 @@ tests/security/      red-team tests; protected
   Route Handler errors are RFC 9457 problem+json.
 - No raw HTML, script or embed blocks. Rich text renders on the server.
 - Never read or print .env files. Add a dependency only if the spec names it.
-- Branches: step/<id>-<slug> for features, kit/<slug> for .claude/, .github/,
-  docs/adr/ or pnpm settings changes (pnpm-workspace.yaml, .npmrc,
-  .pnpmfile.cjs, .pnpmfile.mjs), redteam/phase-<n> for red-team tests. A hook and
-  CI enforce what each may edit.
+- Branches: step/<id>-<slug> for features, redteam/phase-<n> for red-team tests,
+  kit/<slug> for .github/, docs/adr/ and, at any depth, .claude/, CLAUDE.md,
+  CLAUDE.local.md, .mcp.json and pnpm settings (pnpm-workspace.yaml, .npmrc,
+  .pnpmfile.cjs, .pnpmfile.mjs). kit/ also for what decides what the checks
+  cover: ESLint, TypeScript, Vitest, Vite, Playwright, Prettier and knip configs,
+  .prettierignore, .gitignore at any depth, and package.json's prettier, knip,
+  eslintConfig, packageManager, devEngines and engines keys. A hook and CI enforce
+  what each may edit.
 - If the spec conflicts with an ADR, stop and say so. Do not work around it.
 
 ## Definition of done
@@ -349,8 +353,12 @@ Step <id> · Closes #<issue>
 
 ## Risk
 Touches a migration, src/server/, proxy.ts, the webhook handler, tests/security/,
-.claude/, .github/ or a pnpm settings file (pnpm-workspace.yaml, .npmrc,
-.pnpmfile.cjs, .pnpmfile.mjs)? Name which, or write "none".
+.claude/, .github/, a pnpm settings file (pnpm-workspace.yaml, .npmrc,
+.pnpmfile.cjs, .pnpmfile.mjs), or what decides what the checks cover (an ESLint,
+TypeScript, Vitest, Vite, Playwright, Prettier or knip config, .prettierignore,
+.gitignore at any depth, or package.json's prettier, knip, eslintConfig,
+packageManager, devEngines or engines keys)?
+Name which, or write "none".
 
 ## Reviewer verdict
 (link to the reviewer's comment)
