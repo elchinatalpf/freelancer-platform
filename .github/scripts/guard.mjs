@@ -4,11 +4,14 @@
 //
 // step/ may not change .github/, docs/adr/, tests/security/, a .claude/ folder,
 // CLAUDE.md, CLAUDE.local.md, .mcp.json, pnpm's settings files, or what decides
-// what the checks cover: the ESLint, TypeScript, Vitest, Vite, Playwright,
-// Prettier and knip configs, .prettierignore, .gitignore and tsconfig files at
-// any depth, and the prettier, knip, eslintConfig, packageManager, devEngines and
-// engines keys of a package.json. No branch may add a symlink, a submodule, an
-// install script, a script named like an Object property or a root binding.gyp.
+// what the checks cover:
+// - at any depth: ESLint and Prettier configs, package.yaml, tsconfig files and
+//   .gitignore;
+// - at the root: Vitest, Vite, Playwright and knip configs, and .prettierignore;
+// - in any package.json: the prettier, knip, eslintConfig, packageManager,
+//   devEngines and engines keys.
+// No branch may add a symlink, a submodule, an install script, a script named
+// __proto__, constructor or prototype, or a root binding.gyp.
 //
 // A pull request runs its own copy of this file, so it catches slips, not a
 // deliberate rewrite: read the whole diff of any PR that touches .github/.
@@ -158,8 +161,8 @@ const INSTALL_SCRIPTS = new Set(
   ].flatMap((name) => [name, `pre${name}`, `post${name}`]),
 );
 
-// Every JavaScript object answers to these names, so a script called one of them
-// can be mistaken for the object's own property.
+// The names prototype pollution goes through. No real script needs one, so
+// none may be in `scripts`.
 const PROPERTY_NAMES = ["__proto__", "constructor", "prototype"];
 
 // One message per violation: every line in .github/check-script.txt must match
