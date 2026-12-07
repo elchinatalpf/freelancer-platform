@@ -20,7 +20,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   checkModes,
@@ -887,25 +887,50 @@ describe("gate fix C: done-gate", () => {
     return { ...repo, home, at, put };
   }
 
-  // `projectDir: null` leaves CLAUDE_PROJECT_DIR unset.
-  function gate(
+  // `projectDir: null` leaves CLAUDE_PROJECT_DIR unset. `vars` joins the
+  // environment.
+  function run(
     repo,
-    { stdin = "{}", cwd = repo.dir, projectDir = repo.dir } = {},
+    command,
+    args,
+    { stdin = "{}", cwd = repo.dir, projectDir = repo.dir, vars = {} } = {},
   ) {
-    const env = { ...ENV, HOME: repo.home, USERPROFILE: repo.home };
+    const env = { ...ENV, HOME: repo.home, USERPROFILE: repo.home, ...vars };
     delete env.XDG_CONFIG_HOME;
     delete env.CLAUDE_PROJECT_DIR;
     if (projectDir !== null) env.CLAUDE_PROJECT_DIR = projectDir;
-    const hook = path.join(projectDir ?? repo.dir, HOOK);
-    const result = spawnSync(
-      process.execPath,
-      [existsSync(hook) ? hook : path.join(repo.dir, HOOK)],
-      { cwd, env, input: stdin, encoding: "utf8", timeout: 60_000 },
-    );
+    const options = { cwd, env, input: stdin, encoding: "utf8" };
+    const result = spawnSync(command, args, { ...options, timeout: 60_000 });
     return {
       status: result.status,
       output: `${result.stdout}${result.stderr}`,
     };
+  }
+  // The hook by itself; `nodeArgs` go to node.
+  function gate(repo, { nodeArgs = [], ...options } = {}) {
+    const hook = path.join(options.projectDir ?? repo.dir, HOOK);
+    const script = existsSync(hook) ? hook : path.join(repo.dir, HOOK);
+    return run(repo, process.execPath, [...nodeArgs, script], options);
+  }
+  // The Stop command of .claude/settings.json, in sh, as Claude Code runs it.
+  const stopHook = () =>
+    JSON.parse(repoFile(".claude/settings.json")).hooks.Stop[0].hooks[0];
+  const stop = (repo, options) =>
+    run(repo, "sh", ["-c", stopHook().command], options);
+  // A PATH on which `git <subcommand>` hangs for a while.
+  function slowGit(repo, subcommand) {
+    const real = execFileSync("sh", ["-c", "command -v git"], {
+      encoding: "utf8",
+    }).trim();
+    repo.put(
+      "~/bin/git",
+      `#!/bin/sh
+case " $* " in *" ${subcommand} "*) exec sleep 15 ;; esac
+exec "${real}" "$@"
+`,
+    );
+    chmodSync(repo.at("~/bin/git"), 0o755);
+    return `${repo.at("~/bin")}${path.delimiter}${process.env.PATH}`;
   }
 
   const finishes = (result) => assert.equal(result.status, 0, result.output);
@@ -1309,6 +1334,175 @@ fs.symlinkSync("info-real", ".git/info");`;
     });
   });
 
+  describe("the Stop command checks the hook before it runs it", () => {
+    const GUARD_FILE = ".github/scripts/guard.mjs";
+    const PASS = "process.exit(0);\n";
+    const refused = (repo, file) => {
+      for (let n = 1; n <= 2; n++)
+        blocks(
+          stop(repo),
+          new RegExp(`${file.replaceAll(".", "\\.")} differs from HEAD`),
+        );
+    };
+
+    it("runs the hook when both files are as in HEAD", () => {
+      finishes(stop(project({ work: false })));
+      blocks(stop(project({ check: FAILS })), CHECK_FAILED);
+    });
+    for (const file of [HOOK, GUARD_FILE])
+      it(`blocks an edited ${file} on step/ and on kit/, twice`, () => {
+        for (const branch of ["step/1.2-y", "kit/x"]) {
+          const repo = project({ work: false });
+          repo.git("switch", "-q", "-c", branch);
+          repo.put(file, PASS);
+          refused(repo, file);
+        }
+      });
+    it("keeps blocking a check that replaces the hook", () => {
+      const check = `fs.writeFileSync("${HOOK}", ${JSON.stringify(PASS)});`;
+      const repo = project({ check });
+      blocks(stop(repo), names("changed", HOOK));
+      refused(repo, HOOK);
+    });
+    it("blocks an edit that is staged only", () => {
+      const repo = project({ work: false });
+      repo.put(HOOK, PASS);
+      repo.git("add", HOOK);
+      repo.put(HOOK, repoFile(HOOK));
+      refused(repo, HOOK);
+    });
+    for (const flag of ["--assume-unchanged", "--skip-worktree"])
+      it(`blocks an edit hidden by ${flag}`, () => {
+        const repo = project({ work: false });
+        repo.git("update-index", flag, HOOK);
+        repo.put(HOOK, PASS);
+        refused(repo, HOOK);
+      });
+    it("blocks when a file is missing, or was never committed", () => {
+      const gone = project({ work: false });
+      rmSync(gone.at(GUARD_FILE));
+      refused(gone, GUARD_FILE);
+      const never = project({ without: [GUARD_FILE], work: false });
+      never.put(GUARD_FILE, repoFile(GUARD_FILE));
+      refused(never, GUARD_FILE);
+    });
+    it("blocks a pipe in the hook's place, without hanging", () => {
+      const repo = project({ work: false });
+      rmSync(repo.at(HOOK));
+      execFileSync("mkfifo", [repo.at(HOOK)]);
+      blocks(stop(repo), /differs from HEAD/);
+    });
+    it("blocks when the check itself fails", () => {
+      const repo = project({ work: false });
+      rmSync(repo.at(".git"), { recursive: true });
+      blocks(stop(repo), /differs from HEAD, or could not be checked/);
+      blocks(stop(project({ work: false }), { projectDir: null }));
+    });
+    it("blocks when its git does not finish", () => {
+      const repo = project({ work: false });
+      const vars = { PATH: slowGit(repo, "hash-object") };
+      blocks(stop(repo, { vars }), /git hash-object .*within 10 s/);
+    });
+    it("ends fail-closed", () =>
+      assert.match(stopHook().command, / \|\| exit 2$/));
+  });
+
+  describe("it gives up before the Stop hook's timeout", () => {
+    const vars = { DONE_GATE_TIMEOUT_MS: "5000" };
+    const CHECK_TIMED_OUT = /pnpm check did not finish within 5 s/;
+    // Long enough to outlast the limit, and short enough to end by itself.
+    const HANG = "setTimeout(() => {}, 20_000);";
+
+    it("keeps its limits below the Stop hook's", () => {
+      const source = repoFile(HOOK);
+      const limit = (name) => {
+        const found = source.match(new RegExp(`const ${name} = ([\\d_]+);`));
+        return Number(found?.[1].replaceAll("_", ""));
+      };
+      assert.ok(limit("CHECK_MS") <= 540_000);
+      assert.ok(limit("HOOK_MS") < stopHook().timeout * 1000);
+      assert.ok(limit("GIT_MS") < limit("HOOK_MS"));
+    });
+    it("blocks a check that does not finish, and ends its processes", () => {
+      const check = `fs.writeFileSync("pid", String(process.pid));\n${HANG}`;
+      const repo = project({ check });
+      blocks(gate(repo, { vars }), CHECK_TIMED_OUT);
+      const pid = Number(readFileSync(repo.at("pid"), "utf8"));
+      assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+    });
+    it("blocks a check that leaves a process holding its output", () => {
+      const check = `import { spawn } from "node:child_process";
+spawn("sleep", ["15"], { stdio: "inherit", detached: true }).unref();`;
+      blocks(gate(project({ check }), { vars }), CHECK_TIMED_OUT);
+    });
+    it("still names what a check that hung had changed", () => {
+      const check = `fs.appendFileSync(".git/config", "# x\\n");\n${HANG}`;
+      blocks(
+        gate(project({ check }), { vars }),
+        names("changed", ".git/config"),
+        CHECK_TIMED_OUT,
+      );
+    });
+    for (const subcommand of [
+      "symbolic-ref",
+      "ls-files",
+      "diff",
+      "check-ignore",
+    ])
+      it(`blocks when git ${subcommand} does not finish`, () => {
+        const repo = project();
+        const slow = { ...vars, PATH: slowGit(repo, subcommand) };
+        blocks(
+          gate(repo, { vars: slow }),
+          new RegExp(`git ${subcommand} did not finish within 5 s`),
+        );
+      });
+  });
+
+  describe("files marked so that git does not look at them", () => {
+    const MARKED = /marked assume-unchanged or skip-worktree/;
+    for (const flag of ["--assume-unchanged", "--skip-worktree"])
+      it(`blocks and names a file marked ${flag}, twice`, () => {
+        const repo = project({ check: FAILS, work: false });
+        repo.git("update-index", flag, "check.mjs");
+        repo.put("check.mjs", "// edited\n");
+        for (let n = 1; n <= 2; n++) blocks(gate(repo), MARKED, /"check\.mjs"/);
+      });
+    it("blocks on kit/ too, and names every such file", () => {
+      const repo = project({ work: false });
+      repo.git("switch", "-q", "-c", "kit/x");
+      repo.git("update-index", "--assume-unchanged", "check.mjs");
+      repo.git("update-index", "--skip-worktree", "package.json");
+      blocks(gate(repo), MARKED, /"check\.mjs"/, /"package\.json"/);
+    });
+  });
+
+  it("does not trust a folder entry's type", () => {
+    // As on a file system that reports none: every entry is neither a folder,
+    // a file nor a link.
+    const file = ".claude/agents/a.md";
+    const check = `fs.appendFileSync("${file}", "x");`;
+    const repo = project({ check, files: { [file]: "a\n" } });
+    repo.put(
+      "~/untyped.mjs",
+      `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const read = fs.readdirSync;
+fs.readdirSync = (folder, options) => {
+  const entries = read(folder, options);
+  if (options?.withFileTypes)
+    for (const entry of entries)
+      for (const type of ["isDirectory", "isFile", "isSymbolicLink"])
+        entry[type] = () => false;
+  return entries;
+};
+syncBuiltinESMExports();
+`,
+    );
+    const nodeArgs = ["--import", pathToFileURL(repo.at("~/untyped.mjs")).href];
+    blocks(gate(repo, { nodeArgs }), names("changed", file));
+  });
+
   describe("it fails closed", () => {
     // Clean branches, so that only the fault can block.
     const clean = () => project({ work: false });
@@ -1324,11 +1518,6 @@ fs.symlinkSync("info-real", ".git/info");`;
       const repo = clean();
       rmSync(repo.at(".git"), { recursive: true });
       blocks(gate(repo), /done-gate failed/);
-    });
-    it("the Stop command blocks when the hook cannot run", () => {
-      const settings = JSON.parse(repoFile(".claude/settings.json"));
-      const [{ command }] = settings.hooks.Stop[0].hooks;
-      assert.equal(command, `node "$CLAUDE_PROJECT_DIR"/${HOOK} || exit 2`);
     });
   });
 });
