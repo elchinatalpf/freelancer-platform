@@ -4,3 +4,5 @@ lint: eslint
 format:check: prettier --check .
 knip: APP_URL=http://dummy.invalid knip
 test:unit: vitest run --project unit
+test:integration: vitest run --project integration --passWithNoTests
+test:e2e: playwright test

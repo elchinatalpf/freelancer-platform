@@ -62,9 +62,22 @@ export function checkPaths(branch, paths) {
     .map((file) => `${kind} branches may not change ${quote(file)}.`);
 }
 
-// One message per violation: `check`, and every script it calls with
-// `pnpm <script>`, must match its line in .github/check-script.txt, and no
-// pinned script may have a pre or post script.
+// pnpm runs the root package's own install scripts on every install, in each CI
+// job and before `pnpm check`, so one could rewrite what the guard has just read.
+const INSTALL_SCRIPTS = new Set(
+  [
+    "pnpm:devPreinstall",
+    "preinstall",
+    "install",
+    "postinstall",
+    "prepare",
+  ].flatMap((name) => [name, `pre${name}`, `post${name}`]),
+);
+
+// One message per violation: every line in .github/check-script.txt must match
+// package.json, `check` and each script it calls with `pnpm <script>` must have
+// a line, no pinned script may have a pre or post script, and there may be no
+// install script.
 export function checkScripts(packageJson, pinned) {
   const errors = [];
   const pins = new Map();
@@ -84,7 +97,8 @@ export function checkScripts(packageJson, pinned) {
 
   const scripts = JSON.parse(packageJson).scripts ?? {};
   const calls = String(scripts.check).matchAll(/\bpnpm\s+([^\s&|;()<>]+)/g);
-  for (const name of new Set(["check", ...Array.from(calls, (m) => m[1])])) {
+  const called = Array.from(calls, (m) => m[1]);
+  for (const name of new Set(["check", ...called, ...pins.keys()])) {
     if (!Object.hasOwn(scripts, name))
       errors.push(`Script ${quote(name)} is missing from package.json.`);
     else if (!pins.has(name))
@@ -104,6 +118,11 @@ export function checkScripts(packageJson, pinned) {
         errors.push(
           `Script ${quote(hook)} would run with the pinned script ${quote(name)}. Remove it from package.json.`,
         );
+  for (const name of INSTALL_SCRIPTS)
+    if (Object.hasOwn(scripts, name))
+      errors.push(
+        `Script ${quote(name)} would run on every install. Remove it from package.json.`,
+      );
   return errors;
 }
 
