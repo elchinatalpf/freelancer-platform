@@ -61,6 +61,10 @@ Rule: the done-gate checks the project itself, treats anything it cannot read as
 - It also calls `checkRootFiles` from guard.mjs (merged in #53) on the root's file names, so a root `binding.gyp` blocks locally too (added after the spec, 2026-12-07).
 - On every stop, changed or not, and before the pins and the hashes: on a branch that is not kit/, a tracked file under `.claude/` that differs from HEAD, staged or not, blocks and is named (added after the spec, 2026-12-07).
 - Likewise, on every branch: `.claude/settings.json`, `.claude/settings.local.json` or `~/.claude/settings.json` that sets `"disableAllHooks": true`, or exists and is not valid JSON, blocks and is named (added after the spec, 2026-12-07).
+- The Stop command first checks that `done-gate.mjs` and `guard.mjs` are as in HEAD, in the index and on disk, on every branch. If either differs, or the check fails, it exits 2. Only then it runs the hook, and it still ends in `|| exit 2` (added after review, 2026-12-07).
+- Every git call and `pnpm check` has a timeout below the hook's 600 s, `pnpm check` at most 540 s. A timeout blocks and names what timed out (added after review, 2026-12-07).
+- On every stop, a file that `git ls-files -v` shows as assume-unchanged or skip-worktree blocks and is named (added after review, 2026-12-07).
+- The tamper check takes each entry's type from `lstat`, not from the folder listing (added after review, 2026-12-07).
 - If `origin/main` is missing or the diff fails, the branch counts as changed (S7b).
 - Tamper check (decision 9): just before and just after `pnpm check`, it hashes every file under `.claude/`, `.git/config`, every file under `.git/hooks/` and `.git/info/`, and `~/.claude/settings.json`. A file that was added, removed or changed blocks, and the message names each changed path. A missing file counts as a state of its own, so creating one is a change. This runs even when `pnpm check` passes.
 - New files count even when `.git/info/exclude`, the global excludes file or an untracked `.gitignore` hides them. Only `.gitignore` files committed at HEAD can hide a file (R22).

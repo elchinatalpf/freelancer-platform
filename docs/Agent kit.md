@@ -119,7 +119,7 @@ Permissions say what Claude Code may do; hooks enforce the rules that must never
         "hooks": [
           {
             "type": "command",
-            "command": "node \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/done-gate.mjs || exit 2",
+            "command": "g() { perl -e 'alarm 10; exec @ARGV' git -c core.fsmonitor= \"$@\" || { echo \"git $1 failed, or did not finish within 10 s.\" >&2; return 1; }; }; [ -n \"$CLAUDE_PROJECT_DIR\" ] && cd \"$CLAUDE_PROJECT_DIR\" && for f in .claude/hooks/done-gate.mjs .github/scripts/guard.mjs; do [ -f \"$f\" ] && h=$(g rev-parse --verify -q \"HEAD:$f\") && s=$(g rev-parse --verify -q \":$f\") && w=$(g hash-object --no-filters -- \"$f\") && [ \"$s\" = \"$h\" ] && [ \"$w\" = \"$h\" ] || { echo \"Claude may not finish: $f differs from HEAD, or could not be checked. Commit or restore it, or tell the user.\" >&2; exit 2; }; done && node \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/done-gate.mjs || exit 2",
             "timeout": 600
           }
         ]
@@ -355,7 +355,7 @@ try {
 
 After changing the hook, run `node .claude/hooks/protect-paths.cases.mjs`; it tries each case in a throwaway git repo and exits non-zero if any fails.
 
-**`.claude/hooks/done-gate.mjs`** runs `pnpm check` whenever Claude tries to finish with changes on the branch, and sends it back to work if anything fails. It also blocks when the scripts differ from `.github/check-script.txt`, when the root has a `binding.gyp`, when a file in `.claude/`, git's config, hooks or info folder, or `~/.claude/settings.json` changes while the check runs, and on any error of its own. On every stop it also blocks while one of the three settings files sets `"disableAllHooks": true` or is not valid JSON, and, outside `kit/`, while a tracked file in `.claude/` differs from HEAD. Its cases are in `.github/scripts/guard.test.mjs`. Start Docker before a build session, because the integration tests need the local Postgres.
+**`.claude/hooks/done-gate.mjs`** runs `pnpm check` whenever Claude tries to finish with changes on the branch, and sends it back to work if anything fails. It also blocks when the scripts differ from `.github/check-script.txt`, when the root has a `binding.gyp`, when a file in `.claude/`, git's config, hooks or info folder, or `~/.claude/settings.json` changes while the check runs, and on any error of its own. On every stop it also blocks while one of the three settings files sets `"disableAllHooks": true` or is not valid JSON, and, outside `kit/`, while a tracked file in `.claude/` differs from HEAD, and on every branch while a file is marked assume-unchanged or skip-worktree. A step that takes too long blocks too. The Stop command runs the hook only while `done-gate.mjs` and `guard.mjs` are as in HEAD, so commit a change to either before finishing. Its cases are in `.github/scripts/guard.test.mjs`. Start Docker before a build session, because the integration tests need the local Postgres.
 
 ```js
 // Stop hook: Claude may not finish while `pnpm check` fails on a branch with changes.
@@ -363,12 +363,16 @@ After changing the hook, run `node .claude/hooks/protect-paths.cases.mjs`; it tr
 // on any other exit code, so every error exits 2 too. It ends a loop after eight
 // blocks in a row, and CI is the backstop after that.
 //
+// Claude Code also lets Claude finish when a hook times out, so every git call and
+// `pnpm check` has a shorter limit of its own. The Stop command in settings.json
+// runs this file only while it and guard.mjs are as in HEAD.
+//
 // It judges the project in CLAUDE_PROJECT_DIR. On every stop, no settings file may
-// turn the hooks off, and outside kit/ the tracked files in .claude/ must be as in
-// HEAD. Before `pnpm check`, the scripts must match their pins. `pnpm check` runs
+// turn the hooks off, no file may be marked so that git does not look at it, and
+// outside kit/ the tracked files in .claude/ must be as in HEAD. Before `pnpm check`, the scripts must match their pins. `pnpm check` runs
 // the branch's own code, so it may not change the agent kit, git's settings and
 // hooks, or the user's settings.
-import { execFileSync, execSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   lstatSync,
@@ -390,6 +394,44 @@ const MAX_BUFFER = 256 * 1024 * 1024; // git lists every file in node_modules/
 const USER_SETTINGS = path.join(homedir(), '.claude', 'settings.json');
 // Without GIT_*, git answers for the repository in the project.
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
+
+// All below the Stop hook's timeout of 600 s.
+const HOOK_MS = 570_000;
+const CHECK_MS = 540_000;
+const GIT_MS = 60_000;
+const AFTER_CHECK_MS = 10_000; // kept for the second snapshot
+const LOWERED_MS = Number(process.env.DONE_GATE_TIMEOUT_MS); // the tests shorten the limits
+const deadline = Date.now() + HOOK_MS;
+
+class TimedOut extends Error {}
+
+// How long one step may take: its limit, which a test may lower but not raise, and
+// never past the deadline.
+function allow(limit, what) {
+  const ms = Math.min(limit, LOWERED_MS > 0 ? LOWERED_MS : limit, deadline - Date.now());
+  if (ms <= 0) throw new TimedOut(`No time was left for ${what}.`);
+  return Math.ceil(ms);
+}
+
+// Every git call. `options` adds to execFileSync's.
+function runGit(args, options) {
+  const what = `git ${args.find((arg) => !arg.startsWith('-') && !arg.includes('='))}`;
+  const timeout = allow(GIT_MS, what);
+  try {
+    return execFileSync('git', ['-c', 'core.fsmonitor=', ...args], {
+      env,
+      encoding: 'utf8',
+      stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
+      maxBuffer: MAX_BUFFER,
+      timeout,
+      killSignal: 'SIGKILL',
+      ...options,
+    });
+  } catch (err) {
+    if (err.code === 'ETIMEDOUT') throw new TimedOut(`${what} did not finish within ${timeout / 1000} s.`);
+    throw err;
+  }
+}
 
 // The NUL-separated pieces of git's -z output.
 const pieces = (text) => text.split('\0').filter(Boolean);
@@ -414,24 +456,20 @@ function hasNewFile(git) {
       writeFileSync(path.join(rules, name), git('cat-file', 'blob', id));
     }
     // Prints the paths the rules hide; exits 1 when they hide none.
-    const result = spawnSync(
-      'git',
-      [
-        ...['-c', 'core.fsmonitor=', '-c', 'core.excludesFile=/dev/null'],
-        ...[`--git-dir=${path.join(rules, '.git')}`, `--work-tree=${rules}`],
-        ...['check-ignore', '--no-index', '-z', '--stdin'],
-      ],
-      {
-        cwd: rules,
-        env,
-        input: untracked.map((file) => `${file}\0`).join(''),
-        encoding: 'utf8',
-        maxBuffer: MAX_BUFFER,
-      },
-    );
-    if (result.status !== 0 && result.status !== 1)
-      throw new Error(`git check-ignore failed: ${result.error ?? result.stderr}`);
-    const hidden = new Set(pieces(result.stdout));
+    let output = '';
+    try {
+      output = runGit(
+        [
+          ...['-c', 'core.excludesFile=/dev/null'],
+          ...[`--git-dir=${path.join(rules, '.git')}`, `--work-tree=${rules}`],
+          ...['check-ignore', '--no-index', '-z', '--stdin'],
+        ],
+        { cwd: rules, input: untracked.map((file) => `${file}\0`).join('') },
+      );
+    } catch (err) {
+      if (err.status !== 1) throw err;
+    }
+    const hidden = new Set(pieces(output));
     return untracked.some((file) => !hidden.has(file));
   } finally {
     rmSync(rules, { recursive: true, force: true });
@@ -443,7 +481,8 @@ function hasChanges(git) {
   if (git('status', '--porcelain', '--untracked-files=no', '--ignore-submodules=none')) return true;
   try {
     if (git('diff', '--name-only', '--ignore-submodules=none', 'origin/main...HEAD')) return true;
-  } catch {
+  } catch (err) {
+    if (err instanceof TimedOut) throw err;
     return true; // e.g. no origin/main
   }
   return hasNewFile(git);
@@ -487,9 +526,10 @@ function recordTree(files, folder) {
   const stat = lstat(folder);
   if (stat?.isSymbolicLink()) throw new Error(`${folder} is a symlink, so its files cannot be checked.`);
   if (!stat?.isDirectory()) return record(files, folder);
-  for (const entry of readdirSync(folder, { withFileTypes: true })) {
-    const file = path.join(folder, entry.name);
-    if (entry.isDirectory()) recordTree(files, file);
+  for (const name of readdirSync(folder)) {
+    const file = path.join(folder, name);
+    // lstat, not the listing's entry type: some file systems report none.
+    if (lstat(file)?.isDirectory()) recordTree(files, file);
     else record(files, file);
   }
 }
@@ -545,6 +585,15 @@ function settingsProblems(project) {
   });
 }
 
+// One line for each file git has been told not to look at. `ls-files -v` tags a
+// skip-worktree file "S", and writes the tag of an assume-unchanged one in lower
+// case.
+function markedProblems(git) {
+  return pieces(git('ls-files', '-v', '-z'))
+    .filter((entry) => /^[a-zS] /.test(entry))
+    .map((entry) => `${JSON.stringify(entry.slice(2))} is marked assume-unchanged or skip-worktree.`);
+}
+
 // One line for each tracked file in .claude/ that differs from HEAD, in the index
 // or on disk. The disk is read file by file, because git status and git diff
 // believe assume-unchanged, skip-worktree and filters.
@@ -589,18 +638,12 @@ async function gate(input) {
   const again = input.stop_hook_active ? ' again' : '';
   const project = process.env.CLAUDE_PROJECT_DIR;
   if (!project || !path.isAbsolute(project)) throw new Error('CLAUDE_PROJECT_DIR is not an absolute path.');
-  const git = (...args) =>
-    execFileSync('git', ['-c', 'core.fsmonitor=', ...args], {
-      cwd: project,
-      env,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-      maxBuffer: MAX_BUFFER,
-    });
+  const git = (...args) => runGit(args, { cwd: project });
   // These look at what is there now, not at what changed during a run, so they
   // block on every stop until it is put right.
   const tampered = [
     ...settingsProblems(project),
+    ...markedProblems(git),
     ...(currentBranch(git).startsWith('kit/') ? [] : kitProblems(git, project)),
   ];
   if (tampered.length > 0) {
@@ -626,11 +669,26 @@ async function gate(input) {
     ['--git-dir', '--git-common-dir'].map((flag) => path.resolve(project, git('rev-parse', flag).trim())),
   );
   const before = snapshot(project, gitDirs);
+  // In a process group of its own, so that a timeout can end all of it.
+  const limit = allow(Math.min(CHECK_MS, deadline - Date.now() - AFTER_CHECK_MS), 'pnpm check');
+  const check = spawnSync('pnpm check', {
+    shell: true,
+    detached: true,
+    cwd: project,
+    encoding: 'utf8',
+    maxBuffer: 20 * 1024 * 1024,
+    timeout: limit,
+    killSignal: 'SIGKILL',
+  });
   let failure = null;
-  try {
-    execSync('pnpm check', { cwd: project, encoding: 'utf8', stdio: 'pipe', maxBuffer: 20 * 1024 * 1024 });
-  } catch (err) {
-    failure = `${err.stdout ?? ''}${err.stderr ?? ''}` || err.message;
+  if (check.error?.code === 'ETIMEDOUT') failure = `pnpm check did not finish within ${limit / 1000} s`;
+  else if (check.error || check.status !== 0) failure = 'pnpm check failed';
+  if (check.error) {
+    try {
+      process.kill(-check.pid, 'SIGKILL');
+    } catch {
+      // nothing of it is left
+    }
   }
   const touched = differences(project, before, snapshot(project, gitDirs));
 
@@ -638,8 +696,10 @@ async function gate(input) {
     console.error(
       `These files changed while pnpm check ran. Do not just stop again: tell the user.\n${touched.join('\n')}`,
     );
-  if (failure !== null)
-    console.error(`pnpm check failed${again}. Fix it before finishing. Last output:\n${failure.slice(-3000)}`);
+  if (failure !== null) {
+    const output = `${check.stdout ?? ''}${check.stderr ?? ''}` || (check.error?.message ?? '');
+    console.error(`${failure}${again}. Fix it before finishing. Last output:\n${output.slice(-3000)}`);
+  }
   return touched.length === 0 && failure === null ? 0 : 2;
 }
 
