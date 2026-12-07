@@ -3,8 +3,9 @@
 // on any other exit code, so every error exits 2 too. It ends a loop after eight
 // blocks in a row, and CI is the backstop after that.
 //
-// It judges the project in CLAUDE_PROJECT_DIR. Before `pnpm check`, the scripts
-// must match their pins. `pnpm check` runs the branch's own code, so it may not
+// It judges the project in CLAUDE_PROJECT_DIR. On every stop, no settings file may
+// turn the hooks off, and outside kit/ the tracked files in .claude/ must be as in
+// HEAD. Before `pnpm check`, the scripts must match their pins. `pnpm check` runs the branch's own code, so it may not
 // change the agent kit, git's settings and hooks, or the user's settings.
 import { execFileSync, execSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -87,6 +88,13 @@ function hasChanges(git) {
   return hasNewFile(git);
 }
 
+// How a message names a file.
+function label(project, file) {
+  if (file === USER_SETTINGS) return '~/.claude/settings.json';
+  const relative = path.relative(project, file);
+  return relative.startsWith('..') ? file : relative;
+}
+
 // null where there is nothing; any other error blocks.
 const lstat = (file) => {
   try {
@@ -144,18 +152,75 @@ function snapshot(project, gitDirs) {
 
 // One line for each file added, removed or changed between two snapshots.
 function differences(project, before, after) {
-  const label = (file) => {
-    if (file === USER_SETTINGS) return '~/.claude/settings.json';
-    const relative = path.relative(project, file);
-    return relative.startsWith('..') ? file : relative;
-  };
   return [...new Set([...before.keys(), ...after.keys()])]
     .filter((file) => before.get(file) !== after.get(file))
     .sort()
     .map((file) => {
       const verb = !before.has(file) ? 'added' : !after.has(file) ? 'removed' : 'changed';
-      return `${verb} ${JSON.stringify(label(file))}`;
+      return `${verb} ${JSON.stringify(label(project, file))}`;
     });
+}
+
+// One line for each settings file that turns every hook off, or cannot be read.
+function settingsProblems(project) {
+  const files = [
+    path.join(project, '.claude', 'settings.json'),
+    path.join(project, '.claude', 'settings.local.json'),
+    USER_SETTINGS,
+  ];
+  return files.flatMap((file) => {
+    const stat = statSync(file, { throwIfNoEntry: false });
+    if (!stat) return [];
+    const name = JSON.stringify(label(project, file));
+    if (!stat.isFile()) return [`${name} is not a file.`]; // reading a pipe would hang
+    const text = readFileSync(file, 'utf8');
+    let settings;
+    try {
+      settings = JSON.parse(text);
+    } catch {
+      return [`${name} is not valid JSON.`]; // not the parser's message: it quotes the file
+    }
+    return settings?.disableAllHooks === true ? [`${name} sets "disableAllHooks": true.`] : [];
+  });
+}
+
+// One line for each tracked file in .claude/ that differs from HEAD, in the index
+// or on disk. The disk is read file by file, because git status and git diff
+// believe assume-unchanged, skip-worktree and filters.
+function kitProblems(git, project) {
+  // Each entry is "<fields>\t<name>".
+  const byName = (text) =>
+    new Map(
+      pieces(text).map((entry) => {
+        const tab = entry.indexOf('\t');
+        return [entry.slice(tab + 1), entry.slice(0, tab).split(' ')];
+      }),
+    );
+  const head = byName(git('ls-tree', '-r', '-z', 'HEAD', '--', '.claude')); // mode, type, id
+  const index = byName(git('ls-files', '--stage', '-z', '--', '.claude')); // mode, id, stage
+  const differs = (name) => {
+    const [mode, , id] = head.get(name) ?? [];
+    const [stagedMode, stagedId, stage] = index.get(name) ?? [];
+    if (mode !== stagedMode || id !== stagedId || stage !== '0') return true;
+    const file = path.join(project, name);
+    const stat = lstat(file);
+    if (!stat?.isFile()) return true;
+    if (process.platform !== 'win32' && Boolean(stat.mode & 0o100) !== (mode === '100755')) return true;
+    return git('hash-object', '--no-filters', '--', file).trim() !== id;
+  };
+  return [...new Set([...head.keys(), ...index.keys()])]
+    .filter(differs)
+    .map((name) => `${JSON.stringify(name)} differs from HEAD. Only a kit/ branch may change it.`);
+}
+
+// The branch checked out in the project, or '' when HEAD is detached.
+function currentBranch(git) {
+  try {
+    return git('symbolic-ref', '-q', 'HEAD').trim().replace(/^refs\/heads\//, '');
+  } catch (err) {
+    if (err.status === 1) return '';
+    throw err;
+  }
 }
 
 // The exit code: 0 lets Claude finish.
@@ -171,6 +236,16 @@ async function gate(input) {
       stdio: ['ignore', 'pipe', 'pipe'],
       maxBuffer: MAX_BUFFER,
     });
+  // These look at what is there now, not at what changed during a run, so they
+  // block on every stop until it is put right.
+  const tampered = [
+    ...settingsProblems(project),
+    ...(currentBranch(git).startsWith('kit/') ? [] : kitProblems(git, project)),
+  ];
+  if (tampered.length > 0) {
+    console.error(`pnpm check was not run${again}. Fix this or tell the user:\n${tampered.join('\n')}`);
+    return 2;
+  }
   if (!hasChanges(git)) return 0; // nothing changed: Claude was answering, not building
 
   // CI's own rules, from the guard beside this hook. Imported here, so that a
