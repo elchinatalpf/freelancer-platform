@@ -943,7 +943,7 @@ fs.writeFileSync(file, "# new\\n");`;
     it("an unchanged run passes", () => {
       const repo = project();
       for (const file of PROTECTED)
-        if (!existsSync(repo.at(file))) repo.put(file, "# there before\n");
+        if (!existsSync(repo.at(file))) repo.put(file, "{}\n");
       finishes(gate(repo));
     });
     it("passes when there is no user settings file at all", () =>
@@ -952,7 +952,7 @@ fs.writeFileSync(file, "# new\\n");`;
     for (const file of PROTECTED)
       it(`blocks and names a changed ${file}`, () => {
         const repo = project({ check: touching(file, APPEND) });
-        if (!existsSync(repo.at(file))) repo.put(file, "# there before\n");
+        if (!existsSync(repo.at(file))) repo.put(file, "{}\n");
         blocks(gate(repo), names("changed", file));
       });
     for (const file of [
@@ -969,7 +969,7 @@ fs.writeFileSync(file, "# new\\n");`;
     for (const file of [".claude/settings.json", HOME_SETTINGS])
       it(`blocks and names a removed ${file}`, () => {
         const repo = project({ check: touching(file, REMOVE) });
-        if (!existsSync(repo.at(file))) repo.put(file);
+        if (!existsSync(repo.at(file))) repo.put(file, "{}\n");
         blocks(gate(repo), names("removed", file));
       });
     it("names every changed path", () => {
@@ -1039,6 +1039,153 @@ fs.symlinkSync("info-real", ".git/info");`;
         gate(repo, { projectDir: dir, cwd: dir }),
         names("changed", ".git"),
       );
+    });
+  });
+
+  // Neither check compares two moments, so it blocks again on the next stop.
+  // Both come before everything else, so a branch with no changes gets them too.
+  describe("a tracked file under .claude/ that differs from HEAD", () => {
+    const FILE = ".claude/settings.json";
+    const DIFFERS = /differs from HEAD/;
+    const edited = '{ "x": 1 }\n';
+    // A clean branch whose check leaves a mark, if it runs.
+    const clean = (branch) => {
+      const repo = project({
+        check: 'fs.writeFileSync("ran", "");',
+        work: false,
+      });
+      if (branch) repo.git("switch", "-q", "-c", branch);
+      return repo;
+    };
+    const refused = (repo, file = FILE) => {
+      for (let stop = 1; stop <= 2; stop++)
+        blocks(gate(repo), DIFFERS, new RegExp(JSON.stringify(file)));
+      assert.ok(!existsSync(repo.at("ran")), "pnpm check ran");
+    };
+    const CHANGES = {
+      "an unstaged edit": (repo) => repo.put(FILE, edited),
+      "a staged edit": (repo) => {
+        repo.put(FILE, edited);
+        repo.git("add", FILE);
+      },
+      "an edit that is staged only": (repo) => {
+        repo.put(FILE, edited);
+        repo.git("add", FILE);
+        repo.put(FILE, "{}\n");
+      },
+      "a deleted file": (repo) => rmSync(repo.at(FILE)),
+      "a staged removal": (repo) => repo.git("rm", "-q", "--cached", FILE),
+      "a file made executable": (repo) => chmodSync(repo.at(FILE), 0o755),
+      "an edit marked assume-unchanged": (repo) => {
+        repo.git("update-index", "--assume-unchanged", FILE);
+        repo.put(FILE, edited);
+      },
+      "an edit marked skip-worktree": (repo) => {
+        repo.git("update-index", "--skip-worktree", FILE);
+        repo.put(FILE, edited);
+      },
+    };
+    for (const [what, change] of Object.entries(CHANGES))
+      it(`blocks ${what}, twice`, () => {
+        const repo = clean();
+        change(repo);
+        refused(repo);
+      });
+    it("blocks a staged new file", () => {
+      const repo = clean();
+      repo.put(".claude/new.md");
+      repo.git("add", ".claude/new.md");
+      refused(repo, ".claude/new.md");
+    });
+    it("blocks on redteam/ and on a detached HEAD", () => {
+      for (const to of [["-c", "redteam/phase-1"], ["--detach"]]) {
+        const repo = clean();
+        repo.git("switch", "-q", ...to);
+        repo.put(FILE, edited);
+        refused(repo);
+      }
+    });
+    it("lets a kit/ branch change one", () => {
+      const repo = clean("kit/x");
+      repo.put(FILE, edited);
+      finishes(gate(repo));
+    });
+  });
+
+  describe("settings that turn the hooks off", () => {
+    const FILES = [
+      ".claude/settings.json",
+      ".claude/settings.local.json",
+      HOME_SETTINGS,
+    ];
+    const OFF = '{ "disableAllHooks": true }\n';
+    // A clean kit/ branch, which may change the tracked settings.json.
+    const clean = () => {
+      const files = { ".gitignore": ".claude/settings.local.json\n" };
+      const repo = project({ files, work: false });
+      repo.git("switch", "-q", "-c", "kit/x");
+      return repo;
+    };
+    const twice = (repo, ...reasons) => {
+      blocks(gate(repo), ...reasons);
+      blocks(gate(repo), ...reasons);
+    };
+    const sets = (file) =>
+      new RegExp(`"${file.replaceAll(".", "\\.")}" sets "disableAllHooks"`);
+    const invalid = (file) =>
+      new RegExp(`"${file.replaceAll(".", "\\.")}" is not valid JSON`);
+
+    for (const file of FILES) {
+      it(`blocks ${file} that sets disableAllHooks, twice`, () => {
+        const repo = clean();
+        repo.put(file, OFF);
+        twice(repo, sets(file));
+      });
+      it(`blocks ${file} that is not JSON, twice`, () => {
+        const repo = clean();
+        repo.put(file, "{ not json\n");
+        twice(repo, invalid(file));
+      });
+    }
+    it("blocks a tampered settings.local.json on a step/ branch, twice", () => {
+      const files = { ".gitignore": ".claude/settings.local.json\n" };
+      const repo = project({ files, work: false });
+      repo.put(".claude/settings.local.json", OFF);
+      twice(repo, sets(".claude/settings.local.json"));
+    });
+    it("keeps blocking a check that writes it on every run", () => {
+      const file = ".claude/settings.local.json";
+      const check = `fs.writeFileSync("${file}", ${JSON.stringify(OFF)});`;
+      const repo = project({ check });
+      blocks(gate(repo), names("added", file));
+      blocks(gate(repo), sets(file));
+      blocks(gate(repo), sets(file));
+    });
+    it("names every such file", () => {
+      const repo = clean();
+      for (const file of FILES) repo.put(file, OFF);
+      blocks(gate(repo), ...FILES.map(sets));
+    });
+    it("does not print what an unreadable file holds", () => {
+      const repo = clean();
+      repo.put(HOME_SETTINGS, '{ "env": { "TOKEN": "s3cret" } oops');
+      const result = gate(repo);
+      blocks(result, invalid(HOME_SETTINGS));
+      assert.doesNotMatch(result.output, /s3cret|oops/);
+    });
+    it("blocks a settings path that is not a file", () => {
+      const repo = clean();
+      mkdirSync(repo.at(".claude/settings.local.json"));
+      twice(repo, /settings\.local\.json" is not a file/);
+    });
+    it("passes settings that leave the hooks on", () => {
+      const repo = clean();
+      repo.put(HOME_SETTINGS, '{ "disableAllHooks": false }\n');
+      repo.put(
+        ".claude/settings.local.json",
+        '{ "disableAllHooks": "true", "x": { "disableAllHooks": true } }\n',
+      );
+      finishes(gate(repo));
     });
   });
 
