@@ -5,6 +5,10 @@
 // It judges the path as spelled and the file the edit will really write, with
 // every symlink followed. The branch is the one checked out in CLAUDE_PROJECT_DIR.
 //
+// On macOS the redteam/ allowlist is matched after the case fold, because there
+// Tests/Security/ is the same folder on disk as tests/security/. CI's guard
+// matches the exact spelling.
+//
 // The path lists are copies of those in .github/scripts/guard.mjs: change both.
 // The guard's rules about package.json (its tool keys and its scripts) stay
 // CI-only, because this hook sees paths, not diffs.
@@ -148,43 +152,62 @@ const block = (what, why) => {
 
 try {
   const input = JSON.parse(readFileSync(0, 'utf8'));
-  const file = input.tool_input?.file_path ?? input.tool_input?.notebook_path;
-  if (!file) process.exit(0);
+  // Every path the input names is judged. An edit always names one.
+  const files = [input.tool_input?.file_path, input.tool_input?.notebook_path].filter(
+    (value) => typeof value === 'string' && value !== '',
+  );
+  if (files.length === 0) block('this edit', 'The tool input has no file path.');
 
   const project = process.env.CLAUDE_PROJECT_DIR;
-  if (!project || !path.isAbsolute(project)) block(file, 'CLAUDE_PROJECT_DIR is not an absolute path.');
-  if (!path.isAbsolute(file)) block(file, 'The path is not absolute.');
-  // A tool and the file system can read these two differently.
-  if (file.split(SEPARATOR).includes('..')) block(file, 'The path has a ".." part.');
-  if (process.platform !== 'win32' && file.includes('\\')) block(file, 'The path has a backslash.');
+  if (!project || !path.isAbsolute(project)) block(files[0], 'CLAUDE_PROJECT_DIR is not an absolute path.');
+  const rootId = identity(project);
+  // projectNames would take any missing folder for a root that has no identity.
+  if (rootId === null) block(files[0], 'CLAUDE_PROJECT_DIR does not exist.');
+  for (const file of files) {
+    if (!path.isAbsolute(file)) block(file, 'The path is not absolute.');
+    // A tool and the file system can read these two differently.
+    if (file.split(SEPARATOR).includes('..')) block(file, 'The path has a ".." part.');
+    if (process.platform !== 'win32' && file.includes('\\')) block(file, 'The path has a backslash.');
+  }
 
-  // Without these, git answers for the repository in `project`.
-  const env = { ...process.env };
-  for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR']) delete env[key];
+  // Without GIT_*, git answers for the repository in `project`.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
   const git = (...args) =>
-    execFileSync('git', ['-c', 'core.fsmonitor=', '-C', project, 'rev-parse', ...args], {
+    execFileSync('git', ['-c', 'core.fsmonitor=', '-C', project, ...args], {
       encoding: 'utf8',
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
     }).trim();
-  const branch = git('--abbrev-ref', 'HEAD');
+  // The ref HEAD names, or '' when detached. Not --short: that answers
+  // "heads/kit/x" when a tag has the branch's name.
+  const headRef = () => {
+    try {
+      return git('symbolic-ref', '-q', 'HEAD');
+    } catch (err) {
+      if (err.status === 1) return '';
+      throw err;
+    }
+  };
+  // A detached HEAD, like any other branch name, gets the step/ rules.
+  const branch = headRef().replace(/^refs\/heads\//, '');
 
   const known = new Map();
   for (const folder of KNOWN_FOLDERS) known.set(identity(path.join(project, folder)), folder);
   // A worktree's or a moved git dir has another name than .git.
-  for (const dir of git('--path-format=absolute', '--git-dir', '--git-common-dir').split('\n'))
-    known.set(identity(dir), '.git');
+  const gitDirs = git('rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir');
+  for (const dir of gitDirs.split('\n')) known.set(identity(dir), '.git');
   known.delete(null);
 
-  const written = follow(file);
-  if (written === null) block(file, 'Its symlinks form a loop.');
-  const rootId = identity(project);
-  for (const target of new Set([path.normalize(file), written])) {
-    const names = projectNames(target, rootId, known);
-    if (names === null) block(target, 'The file is outside the project.');
-    for (const rel of names) {
-      const why = refusal(branch, rel, target);
-      if (why) block(`${rel} on branch ${branch}`, why);
+  for (const file of files) {
+    const written = follow(file);
+    if (written === null) block(file, 'Its symlinks form a loop.');
+    for (const target of new Set([path.normalize(file), written])) {
+      const names = projectNames(target, rootId, known);
+      if (names === null) block(target, 'The file is outside the project.');
+      for (const rel of names) {
+        const why = refusal(branch, rel, target);
+        if (why) block(`${rel} on branch ${branch || '(detached HEAD)'}`, why);
+      }
     }
   }
   process.exit(0);
