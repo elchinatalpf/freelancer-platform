@@ -7,13 +7,13 @@
 // what the checks cover: the ESLint, TypeScript, Vitest, Vite, Playwright,
 // Prettier and knip configs, .prettierignore, .gitignore at any depth, and the
 // prettier, knip and eslintConfig keys of a package.json. No branch may add a
-// symlink, a submodule or an install script.
+// symlink, a submodule, an install script or a root binding.gyp.
 //
 // A pull request runs its own copy of this file, so it catches slips, not a
 // deliberate rewrite: read the whole diff of any PR that touches .github/.
 // Plain Node, no dependencies. Run it from the repository root.
 import { execFileSync } from "node:child_process";
-import { readFileSync, realpathSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -199,6 +199,17 @@ export function checkScripts(packageJson, pinned) {
   return errors;
 }
 
+// pnpm builds a root binding.gyp on install, as it runs an install script. Any
+// case counts, since a Mac finds it. One message per such name in the root.
+export function checkRootFiles(names) {
+  return names
+    .filter((name) => name.toLowerCase() === "binding.gyp")
+    .map(
+      (name) =>
+        `A root ${quote(name)} would run a build on every install. Remove it.`,
+    );
+}
+
 const git = (...args) =>
   execFileSync("git", args, {
     encoding: "utf8",
@@ -291,7 +302,8 @@ function checkPullRequest() {
   ];
 }
 
-// A pull request gets the branch rules and the pins; a push to main, the pins.
+// A pull request gets the branch rules; it and a push to main both get the pins
+// and the root files.
 function guard() {
   const event = process.env.GITHUB_EVENT_NAME;
   const errors = [];
@@ -302,7 +314,7 @@ function guard() {
     readFileSync("package.json", "utf8"),
     readFileSync(".github/check-script.txt", "utf8"),
   );
-  return [...errors, ...pins];
+  return [...errors, ...pins, ...checkRootFiles(readdirSync("."))];
 }
 
 // Runs when executed, not when the tests import it. realpath, so that a

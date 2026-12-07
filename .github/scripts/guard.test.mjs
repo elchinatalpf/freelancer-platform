@@ -21,6 +21,7 @@ import { fileURLToPath } from "node:url";
 import {
   checkModes,
   checkPaths,
+  checkRootFiles,
   checkScripts,
   checkToolKeys,
 } from "./guard.mjs";
@@ -761,6 +762,34 @@ describe("gate fix A: symlinks, submodules and nested kit files", () => {
     ])
       rejected("redteam/phase-1", file);
   });
+});
+
+describe("gate fix A: a root binding.gyp", () => {
+  const REASON = /would run a build on every install/;
+
+  it("checkRootFiles rejects that name only, in any case", () => {
+    const names = ["package.json", "binding.gyp.md", "src"];
+    assert.deepEqual(checkRootFiles(names), []);
+    for (const name of ["binding.gyp", "Binding.GYP"]) {
+      const messages = checkRootFiles([...names, name]);
+      assert.equal(messages.length, 1, messages.join("\n"));
+      assert.ok(messages[0].includes(`"${name}"`), messages[0]);
+    }
+  });
+  for (const branch of ["step/1.1-x", "kit/x", "redteam/phase-1"])
+    it(`fails on ${branch}`, () =>
+      fails(runGuard(pullRequest(branch, adds("binding.gyp"))), REASON));
+  it("fails on a push too", () => {
+    const repo = makeRepo({ "binding.gyp": "{}\n" });
+    fails(runGuard({ repo }, { event: "push" }), REASON);
+  });
+  it("a pull request that removes it passes", () => {
+    const change = (repo) => rmSync(path.join(repo.dir, "binding.gyp"));
+    const files = { "binding.gyp": "{}\n" };
+    passes(runGuard(pullRequest("kit/x", change, files)));
+  });
+  it("one below the root passes", () =>
+    passes(runGuard(pullRequest("kit/x", adds("docs/x/binding.gyp")))));
 });
 
 // Decision 1 of the spec, read from the workflow's text: no YAML parser, since
