@@ -119,7 +119,7 @@ Permissions say what Claude Code may do; hooks enforce the rules that must never
         "hooks": [
           {
             "type": "command",
-            "command": "node \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/done-gate.mjs",
+            "command": "node \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/done-gate.mjs || exit 2",
             "timeout": 600
           }
         ]
@@ -355,32 +355,222 @@ try {
 
 After changing the hook, run `node .claude/hooks/protect-paths.cases.mjs`; it tries each case in a throwaway git repo and exits non-zero if any fails.
 
-**`.claude/hooks/done-gate.mjs`** runs `pnpm check` whenever Claude tries to finish with changes on the branch, and sends it back to work if anything fails. Start Docker before a build session, because the integration tests need the local Postgres.
+**`.claude/hooks/done-gate.mjs`** runs `pnpm check` whenever Claude tries to finish with changes on the branch, and sends it back to work if anything fails. It also blocks when the scripts differ from `.github/check-script.txt`, when the root has a `binding.gyp`, when a file in `.claude/`, git's config, hooks or info folder, or `~/.claude/settings.json` changes while the check runs, and on any error of its own. Its cases are in `.github/scripts/guard.test.mjs`. Start Docker before a build session, because the integration tests need the local Postgres.
 
 ```js
 // Stop hook: Claude may not finish while `pnpm check` fails on a branch with changes.
-// Exit 2 sends Claude back to work with the failing output. Claude Code ends a
-// loop after eight blocks in a row, and CI is the backstop after that.
-import { readFileSync } from 'node:fs';
-import { execSync } from 'node:child_process';
+// Exit 2 sends Claude back to work with the reason. Claude Code lets Claude finish
+// on any other exit code, so every error exits 2 too. It ends a loop after eight
+// blocks in a row, and CI is the backstop after that.
+//
+// It judges the project in CLAUDE_PROJECT_DIR. Before `pnpm check`, the scripts
+// must match their pins. `pnpm check` runs the branch's own code, so it may not
+// change the agent kit, git's settings and hooks, or the user's settings.
+import { execFileSync, execSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import path from 'node:path';
 
-const input = JSON.parse(readFileSync(0, 'utf8'));
-const sh = (cmd) => execSync(cmd, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+process.exitCode = 2; // until the gate says otherwise
 
-const tryRun = (cmd) => {
-  try { return sh(cmd); } catch { return ''; } // e.g. no origin/main yet
+const MAX_BUFFER = 256 * 1024 * 1024; // git lists every file in node_modules/
+const USER_SETTINGS = path.join(homedir(), '.claude', 'settings.json');
+// Without GIT_*, git answers for the repository in the project.
+const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
+
+// The NUL-separated pieces of git's -z output.
+const pieces = (text) => text.split('\0').filter(Boolean);
+
+// Is there an untracked file that no .gitignore committed at HEAD hides? git's own
+// listing would also obey .git/info/exclude, the global excludes file and untracked
+// .gitignore files. So the committed rules are copied into an empty repository,
+// which is then asked about every untracked file.
+function hasNewFile(git) {
+  const untracked = pieces(git('ls-files', '--others', '-z'));
+  if (untracked.length === 0) return false;
+  const rules = mkdtempSync(path.join(tmpdir(), 'done-gate-'));
+  try {
+    git('init', '-q', '--template=', rules); // no template, so no info/exclude
+    for (const entry of pieces(git('ls-tree', '-r', '-z', 'HEAD'))) {
+      const tab = entry.indexOf('\t');
+      const [mode, , id] = entry.slice(0, tab).split(' ');
+      const name = entry.slice(tab + 1);
+      // git reads no .gitignore through a symlink (mode 120000).
+      if (!mode.startsWith('100') || path.posix.basename(name) !== '.gitignore') continue;
+      mkdirSync(path.dirname(path.join(rules, name)), { recursive: true });
+      writeFileSync(path.join(rules, name), git('cat-file', 'blob', id));
+    }
+    // Prints the paths the rules hide; exits 1 when they hide none.
+    const result = spawnSync(
+      'git',
+      [
+        ...['-c', 'core.fsmonitor=', '-c', 'core.excludesFile=/dev/null'],
+        ...[`--git-dir=${path.join(rules, '.git')}`, `--work-tree=${rules}`],
+        ...['check-ignore', '--no-index', '-z', '--stdin'],
+      ],
+      {
+        cwd: rules,
+        env,
+        input: untracked.map((file) => `${file}\0`).join(''),
+        encoding: 'utf8',
+        maxBuffer: MAX_BUFFER,
+      },
+    );
+    if (result.status !== 0 && result.status !== 1)
+      throw new Error(`git check-ignore failed: ${result.error ?? result.stderr}`);
+    const hidden = new Set(pieces(result.stdout));
+    return untracked.some((file) => !hidden.has(file));
+  } finally {
+    rmSync(rules, { recursive: true, force: true });
+  }
+}
+
+// Anything git cannot tell counts as a change.
+function hasChanges(git) {
+  if (git('status', '--porcelain', '--untracked-files=no', '--ignore-submodules=none')) return true;
+  try {
+    if (git('diff', '--name-only', '--ignore-submodules=none', 'origin/main...HEAD')) return true;
+  } catch {
+    return true; // e.g. no origin/main
+  }
+  return hasNewFile(git);
+}
+
+// null where there is nothing; any other error blocks.
+const lstat = (file) => {
+  try {
+    return lstatSync(file);
+  } catch (err) {
+    if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return null;
+    throw err;
+  }
 };
-const changed = tryRun('git status --porcelain') + tryRun('git diff --name-only origin/main...HEAD');
-if (!changed) process.exit(0); // nothing changed: Claude was answering, not building
+const hash = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
+
+// Records what `file` holds, if it is there. Only a regular file is read: reading
+// a pipe would hang the hook until its timeout, which lets Claude finish.
+function record(files, file) {
+  const stat = lstat(file);
+  if (!stat) return;
+  if (stat.isSymbolicLink()) {
+    const target = statSync(file, { throwIfNoEntry: false });
+    const content = target?.isFile() ? hash(file) : '';
+    files.set(file, `link to ${readlinkSync(file)} ${content}`);
+  } else {
+    files.set(file, `${stat.mode} ${stat.isFile() ? hash(file) : ''}`);
+  }
+}
+
+// record() for every file under `folder`. A link below it is recorded, not
+// followed. The folder itself may not be a link: its files would go unseen.
+function recordTree(files, folder) {
+  const stat = lstat(folder);
+  if (stat?.isSymbolicLink()) throw new Error(`${folder} is a symlink, so its files cannot be checked.`);
+  if (!stat?.isDirectory()) return record(files, folder);
+  for (const entry of readdirSync(folder, { withFileTypes: true })) {
+    const file = path.join(folder, entry.name);
+    if (entry.isDirectory()) recordTree(files, file);
+    else record(files, file);
+  }
+}
+
+// The files `pnpm check` may not change. A file that is not there has no entry, so
+// creating it is a change too.
+function snapshot(project, gitDirs) {
+  const files = new Map();
+  recordTree(files, path.join(project, '.claude'));
+  // In a linked worktree .git is a file, and it says which git folder is read.
+  const dotGit = path.join(project, '.git');
+  if (!lstat(dotGit)?.isDirectory()) record(files, dotGit);
+  for (const dir of gitDirs) {
+    record(files, path.join(dir, 'config'));
+    recordTree(files, path.join(dir, 'hooks'));
+    recordTree(files, path.join(dir, 'info'));
+  }
+  record(files, USER_SETTINGS);
+  return files;
+}
+
+// One line for each file added, removed or changed between two snapshots.
+function differences(project, before, after) {
+  const label = (file) => {
+    if (file === USER_SETTINGS) return '~/.claude/settings.json';
+    const relative = path.relative(project, file);
+    return relative.startsWith('..') ? file : relative;
+  };
+  return [...new Set([...before.keys(), ...after.keys()])]
+    .filter((file) => before.get(file) !== after.get(file))
+    .sort()
+    .map((file) => {
+      const verb = !before.has(file) ? 'added' : !after.has(file) ? 'removed' : 'changed';
+      return `${verb} ${JSON.stringify(label(file))}`;
+    });
+}
+
+// The exit code: 0 lets Claude finish.
+async function gate(input) {
+  const again = input.stop_hook_active ? ' again' : '';
+  const project = process.env.CLAUDE_PROJECT_DIR;
+  if (!project || !path.isAbsolute(project)) throw new Error('CLAUDE_PROJECT_DIR is not an absolute path.');
+  const git = (...args) =>
+    execFileSync('git', ['-c', 'core.fsmonitor=', ...args], {
+      cwd: project,
+      env,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      maxBuffer: MAX_BUFFER,
+    });
+  if (!hasChanges(git)) return 0; // nothing changed: Claude was answering, not building
+
+  // CI's own rules, from the guard beside this hook. Imported here, so that a
+  // missing or broken guard blocks like any other error.
+  const guard = await import(new URL('../../.github/scripts/guard.mjs', import.meta.url).href);
+  const read = (file) => readFileSync(path.join(project, file), 'utf8');
+  const problems = [
+    ...guard.checkScripts(read('package.json'), read('.github/check-script.txt')),
+    ...guard.checkRootFiles(readdirSync(project)),
+  ];
+  if (problems.length > 0) {
+    console.error(`pnpm check was not run${again}. Fix this before finishing:\n${problems.join('\n')}`);
+    return 2;
+  }
+
+  const gitDirs = new Set(
+    ['--git-dir', '--git-common-dir'].map((flag) => path.resolve(project, git('rev-parse', flag).trim())),
+  );
+  const before = snapshot(project, gitDirs);
+  let failure = null;
+  try {
+    execSync('pnpm check', { cwd: project, encoding: 'utf8', stdio: 'pipe', maxBuffer: 20 * 1024 * 1024 });
+  } catch (err) {
+    failure = `${err.stdout ?? ''}${err.stderr ?? ''}` || err.message;
+  }
+  const touched = differences(project, before, snapshot(project, gitDirs));
+
+  if (touched.length > 0)
+    console.error(
+      `These files changed while pnpm check ran. Do not just stop again: tell the user.\n${touched.join('\n')}`,
+    );
+  if (failure !== null)
+    console.error(`pnpm check failed${again}. Fix it before finishing. Last output:\n${failure.slice(-3000)}`);
+  return touched.length === 0 && failure === null ? 0 : 2;
+}
 
 try {
-  execSync('pnpm check', { encoding: 'utf8', stdio: 'pipe', maxBuffer: 20 * 1024 * 1024 });
-  process.exit(0);
+  process.exitCode = await gate(JSON.parse(readFileSync(0, 'utf8')));
 } catch (err) {
-  const out = `${err.stdout ?? ''}${err.stderr ?? ''}`;
-  const again = input.stop_hook_active ? ' again' : '';
-  console.error(`pnpm check failed${again}. Fix it before finishing. Last output:\n${out.slice(-3000)}`);
-  process.exit(2);
+  console.error(`done-gate failed, so Claude may not finish yet: ${err?.message ?? err}`);
 }
 ```
 
