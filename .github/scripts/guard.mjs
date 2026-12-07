@@ -1,6 +1,14 @@
-// CI's guard: may this kind of branch change these files, and are the scripts the
-// done-gate runs still the pinned ones? protect-paths.mjs sees only Claude Code's
-// file edits, so this is the backstop for shell commands (PR #2, finding S4).
+// CI's guard: may this kind of branch change these files, and are the pinned
+// scripts still the pinned ones? protect-paths.mjs sees only Claude Code's file
+// edits, so this is the backstop for shell commands (PR #2, finding S4).
+//
+// step/ may not change .github/, docs/adr/, tests/security/, a .claude/ folder,
+// CLAUDE.md, CLAUDE.local.md, .mcp.json, pnpm's settings files, or what decides
+// what the checks cover: the ESLint, TypeScript, Vitest, Vite, Playwright,
+// Prettier and knip configs, .prettierignore, .gitignore at any depth, and the
+// prettier, knip and eslintConfig keys of a package.json. No branch may add a
+// symlink, a submodule or an install script.
+//
 // A pull request runs its own copy of this file, so it catches slips, not a
 // deliberate rewrite: read the whole diff of any PR that touches .github/.
 // Plain Node, no dependencies. Run it from the repository root.
@@ -94,6 +102,39 @@ export function checkPaths(branch, paths) {
     .map((file) => `${kind} branches may not change ${quote(file)}.`);
 }
 
+// A symlink or submodule stands for files the path rules never see.
+const LINK_MODES = { 120000: "symlink", 160000: "submodule" };
+
+// One message per symlink or submodule added or changed, on every branch. `mode`
+// is the path's new git mode.
+export function checkModes(entries) {
+  return entries
+    .filter(({ mode }) => Object.hasOwn(LINK_MODES, mode))
+    .map(
+      ({ path: file, mode }) =>
+        `No branch may add or change a ${LINK_MODES[mode]}: ${quote(file)}.`,
+    );
+}
+
+// The keys of a package.json that configure a tool the pinned scripts run.
+const TOOL_KEYS = ["prettier", "knip", "eslintConfig"];
+
+// One message per tool key that a change to a package.json adds, changes or
+// removes. null stands for no file.
+export function checkToolKeys(base, head) {
+  const [before, after] = [base, head].map(
+    (text) => (text === null ? null : JSON.parse(text)) ?? {},
+  );
+  const value = (json, key) =>
+    Object.hasOwn(json, key) ? JSON.stringify(json[key]) : undefined;
+  return TOOL_KEYS.filter(
+    (key) => value(before, key) !== value(after, key),
+  ).map(
+    (key) =>
+      `step/ branches may not add, change or remove the ${quote(key)} key.`,
+  );
+}
+
 // pnpm runs the root package's own install scripts on every install, in each CI
 // job and before `pnpm check`, so one could rewrite what the guard has just read.
 const INSTALL_SCRIPTS = new Set(
@@ -168,7 +209,7 @@ const git = (...args) =>
 // What the pull request would change on main: HEAD, GitHub's merge commit,
 // against its first parent. So a branch that merged main lists only its own
 // changes. Throws, and so fails the guard, whenever the list cannot be trusted.
-function changedPaths(headSha) {
+function changedEntries(headSha) {
   const [, base, head, ...more] = git(
     "rev-list",
     "--parents",
@@ -181,20 +222,52 @@ function changedPaths(headSha) {
     throw new Error(
       `HEAD is not the merge commit of the pull request's head ${quote(headSha)}.`,
     );
-  const paths = git(
+  // Per file: ":<old mode> <new mode> <old id> <new id> <status>", then its path.
+  const fields = git(
     "diff",
-    "--name-only",
+    "--raw",
+    "--no-abbrev",
     "--no-renames", // a rename lists the old path too
     "--ignore-submodules=none", // .gitmodules cannot hide one
     "-z", // names as they are, not quoted
     base,
     "HEAD",
-  )
-    .split("\0")
-    .filter(Boolean);
-  if (paths.length === 0)
+  ).split("\0");
+  fields.pop(); // every field ends in a NUL, so the last piece is empty
+  if (fields.length === 0)
     throw new Error("git lists no changed file, so there is nothing to check.");
-  return paths;
+  const entries = [];
+  for (let i = 0; i < fields.length; i += 2) {
+    const meta = /^:(\d{6}) (\d{6}) ([0-9a-f]+) ([0-9a-f]+) [A-Z]$/.exec(
+      fields[i],
+    );
+    if (!meta || !fields[i + 1])
+      throw new Error("git's list of changes cannot be read.");
+    const [, oldMode, mode, oldId, id] = meta;
+    entries.push({ path: fields[i + 1], mode, oldMode, oldId, id });
+  }
+  return entries;
+}
+
+// checkToolKeys for each changed package.json, at any depth.
+function checkManifests(entries) {
+  // Only a regular file (mode 100...) has text; checkModes rejects links.
+  const text = (mode, id) =>
+    mode.startsWith("100") ? git("cat-file", "blob", id) : null;
+  return entries
+    .filter(
+      ({ path: file }) =>
+        path.posix.basename(file.toLowerCase()) === "package.json",
+    )
+    .flatMap(({ path: file, mode, oldMode, oldId, id }) => {
+      const [base, head] = [text(oldMode, oldId), text(mode, id)];
+      try {
+        return checkToolKeys(base, head).map((m) => `${quote(file)}: ${m}`);
+      } catch {
+        // Not the parser's message: it can quote lines of the file into the log.
+        return [`${quote(file)} is not valid JSON.`];
+      }
+    });
 }
 
 function checkPullRequest() {
@@ -209,7 +282,13 @@ function checkPullRequest() {
     return [
       `A pull request from another repository fails: its head is in ${quote(from)}.`,
     ];
-  return checkPaths(head.ref, changedPaths(head.sha));
+  const entries = changedEntries(head.sha);
+  const paths = entries.map((entry) => entry.path);
+  return [
+    ...checkPaths(head.ref, paths),
+    ...checkModes(entries),
+    ...(head.ref.startsWith("step/") ? checkManifests(entries) : []),
+  ];
 }
 
 // A pull request gets the branch rules and the pins; a push to main, the pins.

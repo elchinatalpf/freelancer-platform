@@ -18,9 +18,12 @@ import path from "node:path";
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import * as guard from "./guard.mjs";
-
-const { checkModes, checkPaths, checkScripts, checkToolKeys } = guard;
+import {
+  checkModes,
+  checkPaths,
+  checkScripts,
+  checkToolKeys,
+} from "./guard.mjs";
 
 const GUARD = fileURLToPath(new URL("./guard.mjs", import.meta.url));
 const REPO_ROOT = new URL("../../", import.meta.url);
