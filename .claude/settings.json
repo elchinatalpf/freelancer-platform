@@ -57,7 +57,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/done-gate.mjs",
+            "command": "node \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/done-gate.mjs || exit 2",
             "timeout": 600
           }
         ]
