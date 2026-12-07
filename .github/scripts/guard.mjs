@@ -5,9 +5,10 @@
 // step/ may not change .github/, docs/adr/, tests/security/, a .claude/ folder,
 // CLAUDE.md, CLAUDE.local.md, .mcp.json, pnpm's settings files, or what decides
 // what the checks cover: the ESLint, TypeScript, Vitest, Vite, Playwright,
-// Prettier and knip configs, .prettierignore, .gitignore at any depth, and the
-// prettier, knip and eslintConfig keys of a package.json. No branch may add a
-// symlink, a submodule, an install script or a root binding.gyp.
+// Prettier and knip configs, .prettierignore, .gitignore and tsconfig files at
+// any depth, and the prettier, knip, eslintConfig, packageManager, devEngines and
+// engines keys of a package.json. No branch may add a symlink, a submodule, an
+// install script, a script named like an Object property or a root binding.gyp.
 //
 // A pull request runs its own copy of this file, so it catches slips, not a
 // deliberate rewrite: read the whole diff of any PR that touches .github/.
@@ -20,6 +21,9 @@ import { fileURLToPath } from "node:url";
 // Quoted, a branch or file name cannot start a log line of its own, which GitHub
 // Actions could read as a command.
 const quote = (text) => JSON.stringify(text);
+
+// A Mac ignores case by a wider rule than toLowerCase(): \u017f is "s" to it.
+const fold = (name) => name.normalize("NFC").toUpperCase().toLowerCase();
 
 // The folder's own name counts too: a symlink or submodule shows up as that.
 const within = (file, folder) =>
@@ -38,9 +42,9 @@ const STEP_NAMES = [
   ".pnpmfile.cjs",
   ".pnpmfile.mjs",
 ];
-// The files that decide what the checks cover, matched in lower case. A tool
-// reads these from every folder (for ESLint, once it is at 10), so they count at
-// any depth. The Prettier names are 3.10.1's CONFIG_FILES.
+// The files that decide what the checks cover, matched after fold(). These count
+// at any depth: a tool reads them from other folders (for ESLint, once it is at
+// 10). The Prettier names are 3.10.1's CONFIG_FILES.
 const CONFIG_NAMES = [
   /^\.gitignore$/, // Prettier and knip skip what it lists
   /^eslint\.config\.[cm]?[jt]s$/,
@@ -48,11 +52,11 @@ const CONFIG_NAMES = [
   /^package\.yaml$/,
   /^\.prettierrc(\.(json5?|ya?ml|toml|[cm]?[jt]s))?$/,
   /^prettier\.config\.[cm]?[jt]s$/,
+  /^tsconfig(\.[^/]*)?\.json$/,
 ];
 // These are read from the root only, so only the root one counts. The knip names
 // are 6.48.0's KNIP_CONFIG_LOCATIONS.
 const ROOT_CONFIGS = [
-  /^tsconfig(\.[^/]*)?\.json$/,
   /^(vitest|vite\.config)\.[^/]*$/,
   /^playwright\.config\.[^/]*$/,
   /^\.prettierignore$/,
@@ -63,31 +67,30 @@ const REDTEAM_PREFIXES = ["docs/gates/", "tests/security/"];
 
 // A file Claude Code or pnpm obeys wherever it lies. Claude Code reads nested
 // .claude/ folders too.
-const isKitFile = (lower) =>
-  lower.split("/").includes(".claude") ||
-  STEP_NAMES.includes(path.posix.basename(lower));
+const isKitFile = (folded) =>
+  folded.split("/").includes(".claude") ||
+  STEP_NAMES.includes(path.posix.basename(folded));
 
-const isConfig = (lower) =>
-  CONFIG_NAMES.some((name) => name.test(path.posix.basename(lower))) ||
-  ROOT_CONFIGS.some((name) => name.test(lower));
+const isConfig = (folded) =>
+  CONFIG_NAMES.some((name) => name.test(path.posix.basename(folded))) ||
+  ROOT_CONFIGS.some((name) => name.test(folded));
 
 // Per branch prefix: is this path forbidden? Deny rules ignore case, since on a
 // Mac Tests/Security/ is tests/security/. The redteam/ allowlist keeps exact
 // case, so a near miss fails.
 const FORBIDDEN = {
   "step/": (file) => {
-    const lower = file.toLowerCase();
+    const folded = fold(file);
     return (
-      STEP_FOLDERS.some((folder) => within(lower, folder)) ||
-      isKitFile(lower) ||
-      isConfig(lower)
+      STEP_FOLDERS.some((folder) => within(folded, folder)) ||
+      isKitFile(folded) ||
+      isConfig(folded)
     );
   },
   "redteam/": (file) =>
     !REDTEAM_PREFIXES.some((prefix) => file.startsWith(prefix)) ||
-    isKitFile(file.toLowerCase()),
-  "kit/": (file) =>
-    KIT_FOLDERS.some((folder) => within(file.toLowerCase(), folder)),
+    isKitFile(fold(file)),
+  "kit/": (file) => KIT_FOLDERS.some((folder) => within(fold(file), folder)),
 };
 
 // One message per violation.
@@ -116,10 +119,18 @@ export function checkModes(entries) {
     );
 }
 
-// The keys of a package.json that configure a tool the pinned scripts run.
-const TOOL_KEYS = ["prettier", "knip", "eslintConfig"];
+// The keys of a package.json that configure a tool the pinned scripts run, or
+// choose the pnpm and Node that run them.
+const TOOL_KEYS = [
+  "prettier",
+  "knip",
+  "eslintConfig",
+  "packageManager",
+  "devEngines",
+  "engines",
+];
 
-// One message per tool key that a change to a package.json adds, changes or
+// One message per such key that a change to a package.json adds, changes or
 // removes. null stands for no file.
 export function checkToolKeys(base, head) {
   const [before, after] = [base, head].map(
@@ -147,10 +158,14 @@ const INSTALL_SCRIPTS = new Set(
   ].flatMap((name) => [name, `pre${name}`, `post${name}`]),
 );
 
+// Every JavaScript object answers to these names, so a script called one of them
+// can be mistaken for the object's own property.
+const PROPERTY_NAMES = ["__proto__", "constructor", "prototype"];
+
 // One message per violation: every line in .github/check-script.txt must match
 // package.json, `check` and each script it calls with `pnpm <script>` must have
 // a line, no pinned script may have a pre or post script, and there may be no
-// install script.
+// install script and no script named in PROPERTY_NAMES.
 export function checkScripts(packageJson, pinned) {
   const errors = [];
   const pins = new Map();
@@ -196,6 +211,11 @@ export function checkScripts(packageJson, pinned) {
       errors.push(
         `Script ${quote(name)} would run on every install. Remove it from package.json.`,
       );
+  for (const name of PROPERTY_NAMES)
+    if (Object.hasOwn(scripts, name))
+      errors.push(
+        `No script may be named ${quote(name)}. Remove it from package.json.`,
+      );
   return errors;
 }
 
@@ -203,7 +223,7 @@ export function checkScripts(packageJson, pinned) {
 // case counts, since a Mac finds it. One message per such name in the root.
 export function checkRootFiles(names) {
   return names
-    .filter((name) => name.toLowerCase() === "binding.gyp")
+    .filter((name) => fold(name) === "binding.gyp")
     .map(
       (name) =>
         `A root ${quote(name)} would run a build on every install. Remove it.`,
@@ -267,8 +287,7 @@ function checkManifests(entries) {
     mode.startsWith("100") ? git("cat-file", "blob", id) : null;
   return entries
     .filter(
-      ({ path: file }) =>
-        path.posix.basename(file.toLowerCase()) === "package.json",
+      ({ path: file }) => path.posix.basename(fold(file)) === "package.json",
     )
     .flatMap(({ path: file, mode, oldMode, oldId, id }) => {
       const [base, head] = [text(oldMode, oldId), text(mode, id)];
