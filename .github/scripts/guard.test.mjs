@@ -1,6 +1,7 @@
 // Tests for guard.mjs and ci.yml. Run: node --test .github/scripts/guard.test.mjs
-// The numbers are the acceptance tests in docs/specs/0.6.md. No dependencies:
-// the guard job installs nothing.
+// The numbers are the acceptance tests in docs/specs/0.6.md, and "gate fix A" is
+// group A of docs/specs/0-gate-fixes.md. No dependencies: the guard job installs
+// nothing.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
@@ -9,6 +10,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,7 +18,9 @@ import path from "node:path";
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { checkPaths, checkScripts } from "./guard.mjs";
+import * as guard from "./guard.mjs";
+
+const { checkModes, checkPaths, checkScripts, checkToolKeys } = guard;
 
 const GUARD = fileURLToPath(new URL("./guard.mjs", import.meta.url));
 const REPO_ROOT = new URL("../../", import.meta.url);
@@ -32,12 +36,16 @@ const SCRIPTS = {
   typecheck: "tsc --noEmit",
   lint: "eslint",
   "format:check": "prettier --check .",
+  "test:integration": "vitest run --project integration",
+  "test:e2e": "playwright test",
   dev: "next dev",
 };
 const PINNED = `check: ${SCRIPTS.check}
 typecheck: ${SCRIPTS.typecheck}
 lint: ${SCRIPTS.lint}
 format:check: ${SCRIPTS["format:check"]}
+test:integration: ${SCRIPTS["test:integration"]}
+test:e2e: ${SCRIPTS["test:e2e"]}
 `;
 const packageJson = (changes = {}) =>
   JSON.stringify({ scripts: { ...SCRIPTS, ...changes } });
@@ -142,14 +150,24 @@ function fails(result, ...reasons) {
   for (const reason of reasons) assert.match(result.output, reason);
 }
 
-describe("acceptance test 2: branch rules", () => {
-  const rejected = (branch, file) => {
-    const messages = checkPaths(branch, [file]);
-    assert.equal(messages.length, 1, `${branch} ${file}: ${messages}`);
-  };
-  const allowed = (branch, ...files) =>
-    assert.deepEqual(checkPaths(branch, files), []);
+const rejected = (branch, file) => {
+  const messages = checkPaths(branch, [file]);
+  assert.equal(messages.length, 1, `${branch} ${file}: ${messages}`);
+};
+const allowed = (branch, ...files) =>
+  assert.deepEqual(checkPaths(branch, files), []);
 
+// One message for each name, in order, and no other.
+const violations = (pkg, pinned, ...names) => {
+  const messages = checkScripts(pkg, pinned);
+  assert.equal(messages.length, names.length, messages.join("\n"));
+  names.forEach((name, i) =>
+    assert.ok(messages[i].includes(`"${name}"`), messages[i]),
+  );
+};
+const repoFile = (file) => readFileSync(new URL(file, REPO_ROOT), "utf8");
+
+describe("acceptance test 2: branch rules", () => {
   it("step/ touching tests/security fails", () =>
     rejected("step/1.1-x", "tests/security/probe.test.ts"));
   it("step/ touching .github fails", () =>
@@ -219,14 +237,6 @@ describe("acceptance test 2: branch rules", () => {
 });
 
 describe("acceptance test 2: pinned scripts", () => {
-  const violations = (pkg, pinned, ...names) => {
-    const messages = checkScripts(pkg, pinned);
-    assert.equal(messages.length, names.length, messages.join("\n"));
-    names.forEach((name, i) =>
-      assert.ok(messages[i].includes(`"${name}"`), messages[i]),
-    );
-  };
-
   it("passes when check and the scripts it calls match their pins", () =>
     violations(packageJson(), PINNED));
   it("a changed scripts.check fails", () =>
@@ -259,13 +269,11 @@ describe("acceptance test 2: pinned scripts", () => {
     violations(packageJson({ postlint: "true" }), PINNED, "postlint"));
   it("a script that only looks like one of those passes", () =>
     violations(
-      packageJson({ predev: "true", prepare: "true", "lint:post": "true" }),
+      packageJson({ predev: "true", "prepare:x": "true", "lint:post": "true" }),
       PINNED,
     ));
-  it("the repository's package.json matches .github/check-script.txt", () => {
-    const read = (file) => readFileSync(new URL(file, REPO_ROOT), "utf8");
-    violations(read("package.json"), read(".github/check-script.txt"));
-  });
+  it("the repository's package.json matches .github/check-script.txt", () =>
+    violations(repoFile("package.json"), repoFile(".github/check-script.txt")));
 });
 
 describe("acceptance test 3: pull requests in throwaway repos", () => {
@@ -413,6 +421,341 @@ describe("acceptance test 3: pull requests in throwaway repos", () => {
     repo.git("commit", "-q", "-m", "move the submodule");
     const head = mergeCommit(repo, "step/1.1-x");
     fails(runGuard({ repo, branch: "step/1.1-x", head }), /"tests\/security"/);
+  });
+});
+
+const INSTALL_SCRIPTS = [
+  "pnpm:devPreinstall",
+  "preinstall",
+  "install",
+  "postinstall",
+  "prepare",
+];
+
+describe("gate fix A: pins and install scripts", () => {
+  it("the repository pins test:integration and test:e2e", () => {
+    const pinned = repoFile(".github/check-script.txt");
+    assert.match(pinned, /^test:integration: /m);
+    assert.match(pinned, /^test:e2e: /m);
+  });
+  for (const name of ["test:integration", "test:e2e"]) {
+    it(`a changed ${name} fails`, () =>
+      violations(packageJson({ [name]: "true" }), PINNED, name));
+    it(`a pinned ${name} missing from package.json fails`, () =>
+      violations(packageJson({ [name]: undefined }), PINNED, name));
+    it(`a pre${name} script fails`, () =>
+      violations(
+        packageJson({ [`pre${name}`]: "true" }),
+        PINNED,
+        `pre${name}`,
+      ));
+  }
+
+  const lifecycle = INSTALL_SCRIPTS.flatMap((name) => [
+    name,
+    `pre${name}`,
+    `post${name}`,
+  ]);
+  for (const name of new Set(lifecycle))
+    it(`a ${name} script fails`, () =>
+      violations(packageJson({ [name]: "true" }), PINNED, name));
+
+  it("an install script fails on kit/ and on a push too", () => {
+    const text = packageJson({ prepare: "true" });
+    const change = (repo) => repo.write("package.json", text);
+    fails(runGuard(pullRequest("kit/x", change)), /"prepare"/);
+    const repo = makeRepo({ "package.json": text });
+    fails(runGuard({ repo }, { event: "push" }), /"prepare"/);
+  });
+});
+
+const ESLINT_CONFIGS = [
+  "eslint.config.js",
+  "eslint.config.mjs",
+  "eslint.config.cjs",
+  "eslint.config.ts",
+  "eslint.config.mts",
+  "eslint.config.cts",
+  ".eslintrc",
+  ".eslintrc.json",
+];
+// Prettier 3.10.1's CONFIG_FILES, without package.json.
+const PRETTIER_CONFIGS = [
+  "package.yaml",
+  ".prettierrc",
+  ".prettierrc.json",
+  ".prettierrc.yml",
+  ".prettierrc.yaml",
+  ".prettierrc.json5",
+  ".prettierrc.js",
+  "prettier.config.js",
+  ".prettierrc.ts",
+  "prettier.config.ts",
+  ".prettierrc.mjs",
+  "prettier.config.mjs",
+  ".prettierrc.mts",
+  "prettier.config.mts",
+  ".prettierrc.cjs",
+  "prettier.config.cjs",
+  ".prettierrc.cts",
+  "prettier.config.cts",
+  ".prettierrc.toml",
+];
+// knip 6.48.0's KNIP_CONFIG_LOCATIONS.
+const KNIP_CONFIGS = [
+  "knip.json",
+  "knip.jsonc",
+  ".knip.json",
+  ".knip.jsonc",
+  "knip.ts",
+  "knip.js",
+  "knip.config.ts",
+  "knip.config.js",
+];
+const ROOT_CONFIGS = [
+  ...ESLINT_CONFIGS,
+  "tsconfig.json",
+  "tsconfig.build.json",
+  "vitest.config.ts",
+  "vitest.unit.config.ts",
+  "vitest.workspace.ts",
+  "vite.config.ts",
+  "vite.config.mjs",
+  "playwright.config.ts",
+  "playwright.config.mjs",
+  ".prettierignore",
+  ...PRETTIER_CONFIGS,
+  ...KNIP_CONFIGS,
+  ".gitignore",
+];
+// A tool reads these from every folder, so they are protected there too.
+const NESTED_CONFIGS = [...ESLINT_CONFIGS, ...PRETTIER_CONFIGS, ".gitignore"];
+
+describe("gate fix A: configs that decide what the checks cover", () => {
+  for (const name of ROOT_CONFIGS)
+    it(`${name} fails on step/ and passes on kit/`, () => {
+      rejected("step/1.1-x", name);
+      allowed("kit/x", name);
+    });
+  // kit/ may not touch src/ at all, so its nested case sits under docs/.
+  for (const name of NESTED_CONFIGS)
+    it(`a nested ${name} fails on step/ and passes on kit/`, () => {
+      rejected("step/1.1-x", `src/${name}`);
+      rejected("step/1.1-x", `src/x/${name}`);
+      allowed("kit/x", `docs/x/${name}`);
+    });
+  it("a config name in another case fails on step/", () => {
+    for (const file of [
+      "ESLint.config.js",
+      "TSConfig.json",
+      "Vitest.Config.ts",
+      "Playwright.config.ts",
+      "Knip.JSON",
+      "src/.PrettierRC",
+      "src/.GitIgnore",
+    ])
+      rejected("step/1.1-x", file);
+  });
+  it("step/ may change files these rules do not name", () =>
+    allowed(
+      "step/1.1-x",
+      "package.json",
+      "next.config.ts",
+      "stryker.config.mjs",
+      "src/x/tsconfig.json", // tsc reads only the root one
+      "src/x/knip.json", // knip reads only the root one
+      "src/features/x/eslint-notes.ts",
+    ));
+  it("renaming a config away or into place fails on step/", () => {
+    const away = pullRequest(
+      "step/1.1-x",
+      (repo) => repo.git("mv", "eslint.config.mjs", "old.mjs"),
+      { "eslint.config.mjs": "export default [];\n" },
+    );
+    fails(runGuard(away), /"eslint\.config\.mjs"/);
+    const into = pullRequest(
+      "step/1.1-x",
+      (repo) => repo.git("mv", "notes.json", "knip.json"),
+      { "notes.json": "{}\n" },
+    );
+    fails(runGuard(into), /"knip\.json"/);
+  });
+
+  const ignoreEdits = {
+    added: [null, (repo, file) => repo.write(file, "*\n")],
+    changed: ["dist\n", (repo, file) => repo.write(file, "*\n")],
+    removed: ["dist\n", (repo, file) => rmSync(path.join(repo.dir, file))],
+  };
+  for (const [what, [before, change]] of Object.entries(ignoreEdits))
+    it(`a .gitignore ${what} fails on step/ and passes on kit/`, () => {
+      const run = (branch, file) =>
+        runGuard(
+          pullRequest(
+            branch,
+            (repo) => change(repo, file),
+            before === null ? {} : { [file]: before },
+          ),
+        );
+      for (const file of [".gitignore", "src/x/.gitignore"]) {
+        const result = run("step/1.1-x", file);
+        fails(result, /may not change/);
+        assert.ok(result.output.includes(`"${file}"`), result.output);
+      }
+      passes(run("kit/x", ".gitignore"));
+      passes(run("kit/x", "docs/x/.gitignore"));
+    });
+});
+
+describe("gate fix A: tool settings in package.json", () => {
+  const manifest = (extra = {}) =>
+    JSON.stringify({ ...JSON.parse(packageJson()), ...extra });
+  const settings = {
+    prettier: [{ semi: true }, { requirePragma: true }],
+    knip: [{ entry: ["a.ts"] }, { ignore: ["**"] }],
+    eslintConfig: [{ root: true }, { ignorePatterns: ["*"] }],
+  };
+
+  for (const [key, [first, second]] of Object.entries(settings)) {
+    const edits = {
+      adding: [manifest(), manifest({ [key]: first })],
+      changing: [manifest({ [key]: first }), manifest({ [key]: second })],
+      removing: [manifest({ [key]: first }), manifest()],
+    };
+    for (const [what, [before, after]] of Object.entries(edits))
+      it(`${what} the ${key} key fails on step/ and passes on kit/`, () => {
+        const messages = checkToolKeys(before, after);
+        assert.equal(messages.length, 1, messages.join("\n"));
+        assert.ok(messages[0].includes(`"${key}"`), messages[0]);
+        const change = (repo) => repo.write("package.json", after);
+        const files = { "package.json": before };
+        fails(
+          runGuard(pullRequest("step/1.1-x", change, files)),
+          new RegExp(`"package\\.json".*"${key}"`),
+        );
+        passes(runGuard(pullRequest("kit/x", change, files)));
+      });
+  }
+
+  it("gives one message per key, and a deleted file removes its keys", () => {
+    const all = manifest({ prettier: {}, knip: {}, eslintConfig: {} });
+    assert.equal(checkToolKeys(null, all).length, 3);
+    assert.equal(checkToolKeys(all, null).length, 3);
+    assert.deepEqual(checkToolKeys(null, manifest()), []);
+  });
+  it("a new src/x/package.json with a prettier key fails on step/", () => {
+    const change = (repo) =>
+      repo.write("src/x/package.json", '{ "prettier": {} }\n');
+    fails(
+      runGuard(pullRequest("step/1.1-x", change)),
+      /"src\/x\/package\.json".*"prettier"/,
+    );
+  });
+  it("a package.json change that leaves the three keys alone passes", () => {
+    const before = manifest({ prettier: "shared", knip: {} });
+    const after = manifest({
+      prettier: "shared",
+      knip: {},
+      dependencies: { zod: "4" },
+    });
+    assert.deepEqual(checkToolKeys(before, after), []);
+    const change = (repo) => repo.write("package.json", after);
+    const files = { "package.json": before };
+    passes(runGuard(pullRequest("step/1.1-x", change, files)));
+  });
+  it("a package.json it cannot read fails on step/", () => {
+    const change = (repo) => repo.write("src/x/package.json", "{\n");
+    fails(
+      runGuard(pullRequest("step/1.1-x", change)),
+      /"src\/x\/package\.json" is not valid JSON/,
+    );
+  });
+});
+
+describe("gate fix A: symlinks, submodules and nested kit files", () => {
+  const link = (name, target) => (repo) => {
+    mkdirSync(path.dirname(path.join(repo.dir, name)), { recursive: true });
+    symlinkSync(target, path.join(repo.dir, name));
+  };
+
+  it("checkModes rejects symlinks and submodules only", () => {
+    const modes = ["100644", "100755", "000000", "120000", "160000"];
+    const messages = checkModes(
+      modes.map((mode) => ({ path: `docs/${mode}`, mode })),
+    );
+    assert.equal(messages.length, 2, messages.join("\n"));
+    assert.match(messages[0], /symlink.*"docs\/120000"/);
+    assert.match(messages[1], /submodule.*"docs\/160000"/);
+  });
+
+  for (const [branch, name, target] of [
+    ["step/1.1-x", "src/features/link", "../../.claude"],
+    ["step/1.1-x", "src/features/home", "../../../.."],
+    ["kit/x", "docs/link", "../.claude"],
+    ["redteam/phase-1", "tests/security/link", "../../src"],
+  ])
+    it(`a symlink ${name} -> ${target} fails on ${branch}`, () =>
+      fails(runGuard(pullRequest(branch, link(name, target))), /symlink/));
+
+  // A pull request from kit/x on a main that already holds a symlink.
+  const onLinkedMain = (change) => {
+    const repo = makeRepo({ "docs/a.md": "a\n" });
+    link("docs/link", "a.md")(repo);
+    repo.commit("a link on main");
+    repo.git("switch", "-q", "-c", "kit/x");
+    change(repo);
+    repo.commit("change");
+    return { repo, branch: "kit/x", head: mergeCommit(repo, "kit/x") };
+  };
+  const unlink = (repo) => rmSync(path.join(repo.dir, "docs/link"));
+
+  it("retargeting a symlink fails", () => {
+    const pr = onLinkedMain((repo) => {
+      unlink(repo);
+      link("docs/link", "../.claude")(repo);
+    });
+    fails(runGuard(pr), /symlink.*"docs\/link"/);
+  });
+  it("removing a symlink passes", () => passes(runGuard(onLinkedMain(unlink))));
+  it("a file replaced by a symlink fails", () => {
+    const change = (repo) => {
+      rmSync(path.join(repo.dir, "docs/a.md"));
+      link("docs/a.md", "../.claude")(repo);
+    };
+    const files = { "docs/a.md": "a\n" };
+    fails(
+      runGuard(pullRequest("kit/x", change, files)),
+      /symlink.*"docs\/a\.md"/,
+    );
+  });
+  it("a submodule fails on kit/", () => {
+    const repo = makeRepo();
+    repo.git("switch", "-q", "-c", "kit/x");
+    // An index entry only, so `git add -A` must not run after this.
+    const sha = repo.git("rev-parse", "HEAD");
+    repo.git("update-index", "--add", "--cacheinfo", `160000,${sha},docs/sub`);
+    repo.git("commit", "-q", "-m", "a submodule");
+    const head = mergeCommit(repo, "kit/x");
+    fails(runGuard({ repo, branch: "kit/x", head }), /submodule.*"docs\/sub"/);
+  });
+
+  it("a .claude/ folder at any depth fails on step/", () => {
+    for (const file of [
+      "src/x/.claude/a.md",
+      "src/x/.Claude/a.md",
+      "docs/.claude/skills/ship/SKILL.md",
+      "src/x/.claude",
+    ])
+      rejected("step/1.1-x", file);
+  });
+  it("redteam/ fails on kit files inside its own folders", () => {
+    for (const file of [
+      "tests/security/x/CLAUDE.md",
+      "tests/security/x/CLAUDE.local.md",
+      "tests/security/.claude/a.md",
+      "tests/security/.npmrc",
+      "docs/gates/.mcp.json",
+    ])
+      rejected("redteam/phase-1", file);
   });
 });
 
