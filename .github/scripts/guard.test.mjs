@@ -464,6 +464,10 @@ describe("gate fix A: pins and install scripts", () => {
     it(`a ${name} script fails`, () =>
       violations(packageJson({ [name]: "true" }), PINNED, name));
 
+  for (const name of ["__proto__", "constructor", "prototype"])
+    it(`a script named ${name} fails`, () =>
+      violations(packageJson({ [name]: "true" }), PINNED, name));
+
   it("an install script fails on kit/ and on a push too", () => {
     const text = packageJson({ prepare: "true" });
     const change = (repo) => repo.write("package.json", text);
@@ -532,8 +536,14 @@ const ROOT_CONFIGS = [
   ...KNIP_CONFIGS,
   ".gitignore",
 ];
-// A tool reads these from every folder, so they are protected there too.
-const NESTED_CONFIGS = [...ESLINT_CONFIGS, ...PRETTIER_CONFIGS, ".gitignore"];
+// These are protected in every folder too.
+const NESTED_CONFIGS = [
+  ...ESLINT_CONFIGS,
+  ...PRETTIER_CONFIGS,
+  ".gitignore",
+  "tsconfig.json",
+  "tsconfig.build.json",
+];
 
 describe("gate fix A: configs that decide what the checks cover", () => {
   for (const name of ROOT_CONFIGS)
@@ -566,10 +576,16 @@ describe("gate fix A: configs that decide what the checks cover", () => {
       "package.json",
       "next.config.ts",
       "stryker.config.mjs",
-      "src/x/tsconfig.json", // tsc reads only the root one
       "src/x/knip.json", // knip reads only the root one
       "src/features/x/eslint-notes.ts",
     ));
+  it("tests/tsconfig.json fails on step/", () => {
+    rejected("step/1.1-x", "tests/tsconfig.json");
+    rejected("step/1.1-x", "tests/e2e/tsconfig.e2e.json");
+    allowed("kit/x", "docs/tsconfig.json");
+    // kit/ may not change tests/ at all (decision 2), a tsconfig included.
+    rejected("kit/x", "tests/tsconfig.json");
+  });
   it("renaming a config away or into place fails on step/", () => {
     const away = pullRequest(
       "step/1.1-x",
@@ -611,13 +627,19 @@ describe("gate fix A: configs that decide what the checks cover", () => {
     });
 });
 
-describe("gate fix A: tool settings in package.json", () => {
+describe("gate fix A: tool and toolchain settings in package.json", () => {
   const manifest = (extra = {}) =>
     JSON.stringify({ ...JSON.parse(packageJson()), ...extra });
   const settings = {
     prettier: [{ semi: true }, { requirePragma: true }],
     knip: [{ entry: ["a.ts"] }, { ignore: ["**"] }],
     eslintConfig: [{ root: true }, { ignorePatterns: ["*"] }],
+    packageManager: ["pnpm@12.23.0", "pnpm@12.0.0"],
+    devEngines: [
+      { runtime: { name: "node", version: "26" } },
+      { runtime: { name: "node", version: "20" } },
+    ],
+    engines: [{ node: ">=26 <27" }, { node: ">=20" }],
   };
 
   for (const [key, [first, second]] of Object.entries(settings)) {
@@ -642,9 +664,13 @@ describe("gate fix A: tool settings in package.json", () => {
   }
 
   it("gives one message per key, and a deleted file removes its keys", () => {
-    const all = manifest({ prettier: {}, knip: {}, eslintConfig: {} });
-    assert.equal(checkToolKeys(null, all).length, 3);
-    assert.equal(checkToolKeys(all, null).length, 3);
+    const all = manifest(
+      Object.fromEntries(
+        Object.entries(settings).map(([key, [first]]) => [key, first]),
+      ),
+    );
+    assert.equal(checkToolKeys(null, all).length, 6);
+    assert.equal(checkToolKeys(all, null).length, 6);
     assert.deepEqual(checkToolKeys(null, manifest()), []);
   });
   it("a new src/x/package.json with a prettier key fails on step/", () => {
@@ -655,7 +681,7 @@ describe("gate fix A: tool settings in package.json", () => {
       /"src\/x\/package\.json".*"prettier"/,
     );
   });
-  it("a package.json change that leaves the three keys alone passes", () => {
+  it("a package.json change that leaves those keys alone passes", () => {
     const before = manifest({ prettier: "shared", knip: {} });
     const after = manifest({
       prettier: "shared",
@@ -790,6 +816,27 @@ describe("gate fix A: a root binding.gyp", () => {
   });
   it("one below the root passes", () =>
     passes(runGuard(pullRequest("kit/x", adds("docs/x/binding.gyp")))));
+});
+
+// A Mac treats \u017f (long s) as "s", though toLowerCase() leaves it as it is.
+describe("gate fix A: names compared after a case fold", () => {
+  for (const [branch, file] of [
+    ["step/1.1-x", "tests/\u017fecurity/x.test.ts"],
+    ["step/1.1-x", ".mcp.j\u017fon"],
+    ["step/1.1-x", "t\u017fconfig.json"],
+    ["redteam/phase-1", "docs/gates/.mcp.j\u017fon"],
+    ["kit/x", "\u017frc/a.ts"],
+  ])
+    it(`${file} fails on ${branch}`, () => rejected(branch, file));
+
+  it("the tool keys of a package.j\u017fon are checked on step/", () => {
+    const change = (repo) =>
+      repo.write("src/x/package.j\u017fon", '{ "prettier": {} }\n');
+    fails(
+      runGuard(pullRequest("step/1.1-x", change)),
+      /"src\/x\/package\.j\u017fon".*"prettier"/,
+    );
+  });
 });
 
 // Decision 1 of the spec, read from the workflow's text: no YAML parser, since
