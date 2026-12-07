@@ -582,7 +582,8 @@ describe("gate fix A: configs that decide what the checks cover", () => {
   });
 
   const ignoreEdits = {
-    added: [null, (repo, file) => repo.write(file, "*\n")],
+    // Not "*": a new file that ignores itself is never committed.
+    added: [null, (repo, file) => repo.write(file, "generated\n")],
     changed: ["dist\n", (repo, file) => repo.write(file, "*\n")],
     removed: ["dist\n", (repo, file) => rmSync(path.join(repo.dir, file))],
   };

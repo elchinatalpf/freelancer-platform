@@ -17,7 +17,7 @@ const quote = (text) => JSON.stringify(text);
 const within = (file, folder) =>
   file === folder || file.startsWith(`${folder}/`);
 
-const STEP_FOLDERS = [".claude", ".github", "docs/adr", "tests/security"];
+const STEP_FOLDERS = [".github", "docs/adr", "tests/security"];
 // These names count at any depth.
 const STEP_NAMES = [
   ".mcp.json",
@@ -30,8 +30,38 @@ const STEP_NAMES = [
   ".pnpmfile.cjs",
   ".pnpmfile.mjs",
 ];
+// The files that decide what the checks cover, matched in lower case. A tool
+// reads these from every folder (for ESLint, once it is at 10), so they count at
+// any depth. The Prettier names are 3.10.1's CONFIG_FILES.
+const CONFIG_NAMES = [
+  /^\.gitignore$/, // Prettier and knip skip what it lists
+  /^eslint\.config\.[cm]?[jt]s$/,
+  /^\.eslintrc/,
+  /^package\.yaml$/,
+  /^\.prettierrc(\.(json5?|ya?ml|toml|[cm]?[jt]s))?$/,
+  /^prettier\.config\.[cm]?[jt]s$/,
+];
+// These are read from the root only, so only the root one counts. The knip names
+// are 6.48.0's KNIP_CONFIG_LOCATIONS.
+const ROOT_CONFIGS = [
+  /^tsconfig(\.[^/]*)?\.json$/,
+  /^(vitest|vite\.config)\.[^/]*$/,
+  /^playwright\.config\.[^/]*$/,
+  /^\.prettierignore$/,
+  /^(\.?knip\.jsonc?|knip(\.config)?\.[jt]s)$/,
+];
 const KIT_FOLDERS = ["src", "tests"];
 const REDTEAM_PREFIXES = ["docs/gates/", "tests/security/"];
+
+// A file Claude Code or pnpm obeys wherever it lies. Claude Code reads nested
+// .claude/ folders too.
+const isKitFile = (lower) =>
+  lower.split("/").includes(".claude") ||
+  STEP_NAMES.includes(path.posix.basename(lower));
+
+const isConfig = (lower) =>
+  CONFIG_NAMES.some((name) => name.test(path.posix.basename(lower))) ||
+  ROOT_CONFIGS.some((name) => name.test(lower));
 
 // Per branch prefix: is this path forbidden? Deny rules ignore case, since on a
 // Mac Tests/Security/ is tests/security/. The redteam/ allowlist keeps exact
@@ -41,11 +71,13 @@ const FORBIDDEN = {
     const lower = file.toLowerCase();
     return (
       STEP_FOLDERS.some((folder) => within(lower, folder)) ||
-      STEP_NAMES.includes(path.posix.basename(lower))
+      isKitFile(lower) ||
+      isConfig(lower)
     );
   },
   "redteam/": (file) =>
-    !REDTEAM_PREFIXES.some((prefix) => file.startsWith(prefix)),
+    !REDTEAM_PREFIXES.some((prefix) => file.startsWith(prefix)) ||
+    isKitFile(file.toLowerCase()),
   "kit/": (file) =>
     KIT_FOLDERS.some((folder) => within(file.toLowerCase(), folder)),
 };
