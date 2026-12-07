@@ -5,8 +5,9 @@
 //
 // It judges the project in CLAUDE_PROJECT_DIR. On every stop, no settings file may
 // turn the hooks off, and outside kit/ the tracked files in .claude/ must be as in
-// HEAD. Before `pnpm check`, the scripts must match their pins. `pnpm check` runs the branch's own code, so it may not
-// change the agent kit, git's settings and hooks, or the user's settings.
+// HEAD. Before `pnpm check`, the scripts must match their pins. `pnpm check` runs
+// the branch's own code, so it may not change the agent kit, git's settings and
+// hooks, or the user's settings.
 import { execFileSync, execSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
