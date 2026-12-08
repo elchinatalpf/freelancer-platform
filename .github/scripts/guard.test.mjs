@@ -1424,6 +1424,26 @@ fs.symlinkSync("info-real", ".git/info");`;
       const vars = { PATH: slowGit(repo, "hash-object") };
       blocks(stop(repo, { vars }), /git hash-object .*within 10 s/);
     });
+    it("blocks, without crashing, when the hook is killed by a signal", () => {
+      // The check passes and kills the hook, so only the signal can block.
+      const check = `import { execFileSync } from "node:child_process";
+import path from "node:path";
+let pid = process.pid;
+while (pid > 1) {
+  const line = execFileSync("ps", ["-o", "ppid=,command=", "-p", String(pid)], {
+    encoding: "utf8",
+  }).trim();
+  if (line.endsWith("${HOOK}")) break;
+  pid = Number.parseInt(line, 10);
+}
+// The hook cannot remove its temporary folder any more.
+fs.rmSync(path.dirname(process.env.pnpm_config_script_shell), { recursive: true });
+process.kill(pid, "SIGKILL");`;
+      const result = stop(project({ check }));
+      blocks(result);
+      // Exit 2 by way of a crash would be an accident, not the command's doing.
+      assert.doesNotMatch(result.output, /Error/);
+    });
     it("ends fail-closed", () =>
       assert.match(stopHook().command, / \|\| exit 2$/));
   });
@@ -1713,9 +1733,7 @@ execFileSync("mkfifo", [noted]);`;
     });
     it("returns when removing the temporary folder takes too long", () => {
       // As with millions of files in it, which a test cannot afford to make.
-      const check = `const folder = process.env.pnpm_config_script_shell + "-more";
-fs.writeFileSync(folder, "");`;
-      const repo = project({ check });
+      const repo = project();
       repo.put(
         "~/slow-removal.mjs",
         `import fs from "node:fs";
