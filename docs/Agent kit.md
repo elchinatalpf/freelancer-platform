@@ -119,7 +119,7 @@ Permissions say what Claude Code may do; hooks enforce the rules that must never
         "hooks": [
           {
             "type": "command",
-            "command": "g() { perl -e 'alarm 10; exec @ARGV' git -c core.fsmonitor= \"$@\" || { echo \"git $1 failed, or did not finish within 10 s.\" >&2; return 1; }; }; [ -n \"$CLAUDE_PROJECT_DIR\" ] && cd \"$CLAUDE_PROJECT_DIR\" || { echo \"Claude may not finish: CLAUDE_PROJECT_DIR is not set, or cannot be entered.\" >&2; exit 2; }; started=$(date +%s) && for f in .claude/hooks/done-gate.mjs .github/scripts/guard.mjs; do [ ! -L .claude ] && [ ! -L .claude/hooks ] && [ ! -L \"$f\" ] && [ -f \"$f\" ] && h=$(g rev-parse --verify -q \"HEAD:$f\") && s=$(g rev-parse --verify -q \":$f\") && w=$(g hash-object --no-filters -- \"$f\") && [ \"$s\" = \"$h\" ] && [ \"$w\" = \"$h\" ] || { echo \"Claude may not finish: $f differs from HEAD, or could not be checked (a symlink on its path counts too). Commit or restore it, or tell the user.\" >&2; exit 2; }; done && DONE_GATE_STARTED=\"$started\" node \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/done-gate.mjs || exit 2",
+            "command": "node -e 'const { spawn, spawnSync } = require(\"node:child_process\");\nconst { lstatSync, writeSync } = require(\"node:fs\");\nconst started = Date.now();\nconst alarm = Math.min(585000, Number(process.env.DONE_GATE_ALARM_MS) || 585000);\nconst root = process.env.CLAUDE_PROJECT_DIR;\nlet output = \"\";\nlet hook;\nconst end = (code, why) => {\n  try { writeSync(2, why ? `${output}Claude may not finish: ${why}\\n` : output); } catch {}\n  process.exit(code);\n};\nconst run = (command, args, timeout) => spawnSync(command, args, { encoding: \"utf8\", timeout, killSignal: \"SIGKILL\" });\nsetTimeout(() => {\n  if (hook?.pid) {\n    const rows = String(run(\"ps\", [\"-A\", \"-o\", \"pid=,ppid=\"], 5000).stdout).trim().split(\"\\n\").map((row) => row.trim().split(/\\s+/).map(Number));\n    const family = [hook.pid];\n    for (const parent of family) for (const [pid, ppid] of rows) if (ppid === parent && pid > 1) family.push(pid);\n    for (const pid of family) { try { process.kill(pid, \"SIGKILL\"); } catch {} }\n  }\n  end(2, `the done-gate did not finish within ${alarm / 1000} s.`);\n}, alarm);\ntry { process.chdir(root || \"/dev/null\"); } catch { end(2, \"CLAUDE_PROJECT_DIR is not set, or cannot be entered.\"); }\nconst stat = (file) => { try { return lstatSync(file); } catch { return null; } };\nconst git = (...args) => {\n  const result = run(\"git\", [\"-c\", \"core.fsmonitor=\", ...args], 10000);\n  if (result.error?.code === \"ETIMEDOUT\") end(2, `git ${args[0]} did not finish within 10 s.`);\n  return result.status === 0 ? result.stdout.trim() : \"\";\n};\nfor (const file of [\".claude/hooks/done-gate.mjs\", \".github/scripts/guard.mjs\"]) {\n  const plain = stat(\".claude\")?.isDirectory() && stat(\".claude/hooks\")?.isDirectory() && stat(file)?.isFile();\n  const head = plain && git(\"rev-parse\", \"--verify\", \"-q\", `HEAD:${file}`);\n  if (!head || git(\"rev-parse\", \"--verify\", \"-q\", `:${file}`) !== head || git(\"hash-object\", \"--no-filters\", \"--\", file) !== head)\n    end(2, `${file} differs from HEAD, or could not be checked (a symlink on its path counts too). Commit or restore it, or tell the user.`);\n}\nhook = spawn(process.execPath, [`${root}/.claude/hooks/done-gate.mjs`], { stdio: [\"inherit\", \"pipe\", \"pipe\"], env: { ...process.env, DONE_GATE_STARTED: String(started) } });\nfor (const stream of [hook.stdout, hook.stderr]) stream.on(\"data\", (data) => { output = (output + data).slice(-20000); });\nhook.on(\"error\", (error) => end(2, error.message));\nhook.on(\"exit\", (code) => {\n  const done = () => end(code === 0 ? 0 : 2);\n  hook.on(\"close\", done);\n  setTimeout(done, 1000);\n});' || exit 2",
             "timeout": 600
           }
         ]
@@ -355,7 +355,7 @@ try {
 
 After changing the hook, run `node .claude/hooks/protect-paths.cases.mjs`; it tries each case in a throwaway git repo and exits non-zero if any fails.
 
-**`.claude/hooks/done-gate.mjs`** runs `pnpm check` whenever Claude tries to finish with changes on the branch, and sends it back to work if anything fails. It also blocks when the scripts differ from `.github/check-script.txt`, when the root has a `binding.gyp`, when a file in `.claude/`, git's config, hooks or info folder, or `~/.claude/settings.json` changes while the check runs, and on any error of its own. On every stop it also blocks while one of the three settings files sets `"disableAllHooks": true` or is not valid JSON, and, outside `kit/`, while a tracked file in `.claude/` differs from HEAD, and on every branch while a file is marked assume-unchanged or skip-worktree. Taking too long blocks too, and so does a file over 256 MB in what it hashes. The Stop command runs the hook only while `done-gate.mjs` and `guard.mjs` are as in HEAD and are not symlinks, so commit a change to either before finishing. Its cases are in `.github/scripts/guard.test.mjs`. Start Docker before a build session, because the integration tests need the local Postgres.
+**`.claude/hooks/done-gate.mjs`** runs `pnpm check` whenever Claude tries to finish with changes on the branch, and sends it back to work if anything fails. It also blocks when the scripts differ from `.github/check-script.txt`, when the root has a `binding.gyp`, when a file in `.claude/`, git's config, hooks or info folder, or `~/.claude/settings.json` changes while the check runs, and on any error of its own. On every stop it also blocks while one of the three settings files sets `"disableAllHooks": true` or is not valid JSON, and, outside `kit/`, while a tracked file in `.claude/` differs from HEAD, and on every branch while a file is marked assume-unchanged or skip-worktree. Taking too long blocks too, and so does a file over 256 MB in what it hashes. The Stop command runs the hook only while `done-gate.mjs` and `guard.mjs` are as in HEAD and are not symlinks, so commit a change to either before finishing. That command is a small `node -e` script: it checks those two files, runs the hook as a child, and blocks if it has not finished after 585 s. Its cases are in `.github/scripts/guard.test.mjs`. Start Docker before a build session, because the integration tests need the local Postgres.
 
 ```js
 // Stop hook: Claude may not finish while `pnpm check` fails on a branch with changes.
@@ -365,7 +365,8 @@ After changing the hook, run `node .claude/hooks/protect-paths.cases.mjs`; it tr
 //
 // Claude Code also lets Claude finish when a hook times out, so every git call,
 // `pnpm check` and the hashing stop before that. The Stop command in settings.json
-// runs this file only while it and guard.mjs are as in HEAD, and are not links.
+// runs this file only while it and guard.mjs are as in HEAD, and are not links. It
+// runs it as a child, under an alarm of its own that covers any hang left here.
 //
 // It judges the project in CLAUDE_PROJECT_DIR. On every stop, no settings file may
 // turn the hooks off, no file may be marked so that git does not look at it, and
@@ -398,8 +399,9 @@ const MAX_BUFFER = 256 * 1024 * 1024; // git lists every file in node_modules/
 const MAX_FILE_MB = 256;
 const tooBig = (size) => size > MAX_FILE_MB * 1024 * 1024;
 const USER_SETTINGS = path.join(homedir(), '.claude', 'settings.json');
-// All below the Stop hook's timeout of 600 s, which counts from the Stop command's
-// start. The command passes that on, so that its own git calls count too.
+// All below the Stop command's alarm of 585 s, which is below the Stop hook's
+// timeout of 600 s. Both count from the command's start. It passes that on, so that
+// its own git calls count too.
 const HOOK_MS = 570_000;
 const CHECK_MS = 540_000;
 const GIT_MS = 60_000;
@@ -407,7 +409,7 @@ const GIT_MS = 60_000;
 const LOWERED_MS = Number(process.env.DONE_GATE_TIMEOUT_MS);
 const BUDGET_MS = Math.min(HOOK_MS, Number(process.env.DONE_GATE_DEADLINE_MS) || HOOK_MS);
 const AFTER_CHECK_MS = Math.min(10_000, BUDGET_MS / 10); // kept for the second snapshot
-const deadline = Math.min(Date.now(), Number(process.env.DONE_GATE_STARTED) * 1000 || Date.now()) + BUDGET_MS;
+const deadline = Math.min(Date.now(), Number(process.env.DONE_GATE_STARTED) || Date.now()) + BUDGET_MS;
 delete process.env.DONE_GATE_STARTED; // `pnpm check` does not get it
 // Without GIT_*, git answers for the repository in the project.
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
