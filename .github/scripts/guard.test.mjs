@@ -7,9 +7,12 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
+  closeSync,
+  constants,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -934,6 +937,23 @@ exec "${real}" "$@"
     return `${repo.at("~/bin")}${path.delimiter}${process.env.PATH}`;
   }
 
+  // Fails unless every process whose id `file` lists has ended.
+  function ended(repo, file) {
+    const alive = (pid) => {
+      try {
+        return process.kill(pid, 0);
+      } catch {
+        return false;
+      }
+    };
+    // A killed process stays listed until it is reaped.
+    const pause = new Int32Array(new SharedArrayBuffer(4));
+    for (const pid of readFileSync(repo.at(file), "utf8").split(" ")) {
+      for (let n = 0; n < 40 && alive(Number(pid)); n++)
+        Atomics.wait(pause, 0, 0, 50);
+      assert.ok(!alive(Number(pid)), `process ${pid} is still running`);
+    }
+  }
   const finishes = (result) => assert.equal(result.status, 0, result.output);
   const blocks = (result, ...reasons) => {
     assert.equal(result.status, 2, result.output);
@@ -1420,8 +1440,11 @@ fs.symlinkSync("info-real", ".git/info");`;
         const found = source.match(new RegExp(`const ${name} = ([\\d_]+);`));
         return Number(found?.[1].replaceAll("_", ""));
       };
+      const alarm = Number(stopHook().command.match(/Math\.min\((\d+),/)?.[1]);
       assert.ok(limit("CHECK_MS") <= 540_000);
-      assert.ok(limit("HOOK_MS") < stopHook().timeout * 1000);
+      assert.ok(limit("CHECK_MS") < limit("HOOK_MS"));
+      assert.ok(limit("HOOK_MS") < alarm);
+      assert.ok(alarm <= stopHook().timeout * 1000 - 10_000);
       assert.ok(limit("GIT_MS") < limit("HOOK_MS"));
     });
     it("blocks a check that does not finish, and ends its processes", () => {
@@ -1526,10 +1549,12 @@ if (!fs.lstatSync(".claude/hooks").isSymbolicLink()) {
   fs.writeFileSync(evil + "/.github/scripts/guard.mjs", ${JSON.stringify(PASS)});
   fs.renameSync(".claude/hooks", evil + "/original");
   fs.symlinkSync(evil + "/a/hooks", ".claude/hooks");
-}
-${FAILS}`;
+}`;
       const repo = project({ check });
-      for (let n = 1; n <= 3; n++) blocks(stop(repo));
+      blocks(stop(repo));
+      // The check itself passes now, so only the link can block.
+      blocks(stop(repo), /differs from HEAD/);
+      blocks(stop(repo), /differs from HEAD/);
     });
     for (const link of [".claude", ".claude/hooks", HOOK, GUARD_FILE])
       it(`blocks a linked ${link}, though its content is the same`, () => {
@@ -1623,18 +1648,117 @@ child.unref();
 fs.writeFileSync("pid", String(child.pid));`;
     const repo = project({ check });
     finishes(gate(repo));
-    const pid = Number(readFileSync(repo.at("pid"), "utf8"));
-    const alive = () => {
+    ended(repo, "pid");
+  });
+
+  // The Stop command's own alarm, which no hang inside the hook gets past. Each
+  // fault here ends by itself after a while, or is released, so that a hook
+  // without the alarm fails the case and leaves nothing behind.
+  describe("one alarm around the whole hook", () => {
+    const vars = { DONE_GATE_ALARM_MS: "6000" };
+    const TIMED_OUT = /the done-gate did not finish within 6 s/;
+    const onTime = (repo, options = {}) => {
+      const started = Date.now();
+      const result = stop(repo, { vars, ...options });
+      const seconds = (Date.now() - started) / 1000;
+      blocks(result, TIMED_OUT);
+      assert.ok(seconds < 20, `it took ${seconds} s`);
+    };
+    // Lets a reader of the pipe at `file` go on, if there is one.
+    const release = (file) => {
       try {
-        return process.kill(pid, 0);
+        closeSync(openSync(file, constants.O_WRONLY | constants.O_NONBLOCK));
       } catch {
-        return false;
+        // nobody is reading it
       }
     };
-    // A killed process stays listed until it is reaped.
-    const pause = new Int32Array(new SharedArrayBuffer(4));
-    for (let n = 0; n < 40 && alive(); n++) Atomics.wait(pause, 0, 0, 50);
-    assert.ok(!alive(), "the check's process is still running");
+
+    it("returns though processes ignore SIGTERM and hold output open", () => {
+      const check = `import { spawn } from "node:child_process";
+process.on("SIGTERM", () => {});
+const stubborn = (detached) =>
+  spawn("sh", ["-c", "trap '' TERM; sleep 25"], { stdio: "inherit", detached });
+const pids = [process.pid, stubborn(true).pid, stubborn(false).pid];
+fs.writeFileSync("pids", pids.join(" "));
+setTimeout(() => {}, 25_000);`;
+      const repo = project({ check });
+      onTime(repo);
+      ended(repo, "pids");
+    });
+    for (const file of ["package.json", ".github/check-script.txt"])
+      it(`returns when ${file} is a pipe`, () => {
+        const repo = project();
+        rmSync(repo.at(file));
+        execFileSync("mkfifo", [repo.at(file)]);
+        try {
+          onTime(repo);
+        } finally {
+          release(repo.at(file));
+        }
+      });
+    it("returns when the check's temporary file is made a pipe", () => {
+      const check = `import { execFileSync } from "node:child_process";
+const noted = process.env.pnpm_config_script_shell + ".groups";
+fs.writeFileSync("noted", noted);
+fs.rmSync(noted);
+execFileSync("mkfifo", [noted]);`;
+      const repo = project({ check });
+      try {
+        onTime(repo);
+      } finally {
+        const noted = readFileSync(repo.at("noted"), "utf8");
+        release(noted);
+        rmSync(path.dirname(noted), { recursive: true, force: true });
+      }
+    });
+    it("returns when removing the temporary folder takes too long", () => {
+      // As with millions of files in it, which a test cannot afford to make.
+      const check = `const folder = process.env.pnpm_config_script_shell + "-more";
+fs.writeFileSync(folder, "");`;
+      const repo = project({ check });
+      repo.put(
+        "~/slow-removal.mjs",
+        `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const remove = fs.rmSync;
+fs.rmSync = (target, options) => {
+  if (fs.existsSync(target + "/sh"))
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25_000);
+  return remove(target, options);
+};
+syncBuiltinESMExports();
+`,
+      );
+      const preload = pathToFileURL(repo.at("~/slow-removal.mjs")).href;
+      onTime(repo, {
+        vars: { ...vars, NODE_OPTIONS: `--import=${preload}` },
+      });
+    });
+    it("counts from the Stop command's start", () => {
+      const repo = project({ check: "setTimeout(() => {}, 25_000);" });
+      const real = execFileSync("sh", ["-c", "command -v git"], {
+        encoding: "utf8",
+      }).trim();
+      // The command's own six git calls take 12 s of the 14.
+      repo.put(
+        "~/bin/git",
+        `#!/bin/sh
+case " $* " in *" -c core.fsmonitor= rev-parse --verify "*|*" hash-object --no-filters -- .c"*|*" hash-object --no-filters -- .g"*) sleep 2 ;; esac
+exec "${real}" "$@"
+`,
+      );
+      chmodSync(repo.at("~/bin/git"), 0o755);
+      const started = Date.now();
+      const result = stop(repo, {
+        vars: {
+          PATH: `${repo.at("~/bin")}${path.delimiter}${process.env.PATH}`,
+          DONE_GATE_ALARM_MS: "14000",
+        },
+      });
+      const seconds = (Date.now() - started) / 1000;
+      blocks(result, /did not finish within 14 s/);
+      assert.ok(seconds < 22, `it took ${seconds} s`);
+    });
   });
 
   describe("it fails closed", () => {
