@@ -3,15 +3,16 @@
 // on any other exit code, so every error exits 2 too. It ends a loop after eight
 // blocks in a row, and CI is the backstop after that.
 //
-// Claude Code also lets Claude finish when a hook times out, so every git call and
-// `pnpm check` has a shorter limit of its own. The Stop command in settings.json
-// runs this file only while it and guard.mjs are as in HEAD.
+// Claude Code also lets Claude finish when a hook times out, so every git call,
+// `pnpm check` and the hashing stop before that. The Stop command in settings.json
+// runs this file only while it and guard.mjs are as in HEAD, and are not links.
 //
 // It judges the project in CLAUDE_PROJECT_DIR. On every stop, no settings file may
 // turn the hooks off, no file may be marked so that git does not look at it, and
-// outside kit/ the tracked files in .claude/ must be as in HEAD. Before `pnpm check`, the scripts must match their pins. `pnpm check` runs
-// the branch's own code, so it may not change the agent kit, git's settings and
-// hooks, or the user's settings.
+// outside kit/ the tracked files in .claude/ must be as in HEAD. Before
+// `pnpm check`, the scripts must match their pins. `pnpm check` runs the branch's
+// own code, so it may not change the agent kit, git's settings and hooks, or the
+// user's settings.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
@@ -27,23 +28,35 @@ import {
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 process.exitCode = 2; // until the gate says otherwise
 
 const MAX_BUFFER = 256 * 1024 * 1024; // git lists every file in node_modules/
+// A bigger file is not read: it would take the time the hook needs. The biggest a
+// real tree could hold under .claude/ is Next's compiler, under 100 MB.
+const MAX_FILE_MB = 256;
+const tooBig = (size) => size > MAX_FILE_MB * 1024 * 1024;
 const USER_SETTINGS = path.join(homedir(), '.claude', 'settings.json');
-// Without GIT_*, git answers for the repository in the project.
-const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
-
-// All below the Stop hook's timeout of 600 s.
+// All below the Stop hook's timeout of 600 s, which counts from the Stop command's
+// start. The command passes that on, so that its own git calls count too.
 const HOOK_MS = 570_000;
 const CHECK_MS = 540_000;
 const GIT_MS = 60_000;
-const AFTER_CHECK_MS = 10_000; // kept for the second snapshot
-const LOWERED_MS = Number(process.env.DONE_GATE_TIMEOUT_MS); // the tests shorten the limits
-const deadline = Date.now() + HOOK_MS;
+// The tests shorten the limits through these two; neither can lengthen one.
+const LOWERED_MS = Number(process.env.DONE_GATE_TIMEOUT_MS);
+const BUDGET_MS = Math.min(HOOK_MS, Number(process.env.DONE_GATE_DEADLINE_MS) || HOOK_MS);
+const AFTER_CHECK_MS = Math.min(10_000, BUDGET_MS / 10); // kept for the second snapshot
+const deadline = Math.min(Date.now(), Number(process.env.DONE_GATE_STARTED) * 1000 || Date.now()) + BUDGET_MS;
+delete process.env.DONE_GATE_STARTED; // `pnpm check` does not get it
+// Without GIT_*, git answers for the repository in the project.
+const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
 
 class TimedOut extends Error {}
+
+function inTime(what) {
+  if (Date.now() >= deadline) throw new TimedOut(`No time was left for ${what}.`);
+}
 
 // How long one step may take: its limit, which a test may lower but not raise, and
 // never past the deadline.
@@ -144,25 +157,30 @@ const lstat = (file) => {
     throw err;
   }
 };
-const hash = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
+function hash(file, size) {
+  if (tooBig(size)) throw new Error(`${file} is bigger than ${MAX_FILE_MB} MB, too big to check.`);
+  return createHash('sha256').update(readFileSync(file)).digest('hex');
+}
 
 // Records what `file` holds, if it is there. Only a regular file is read: reading
 // a pipe would hang the hook until its timeout, which lets Claude finish.
 function record(files, file) {
+  inTime(`hashing ${file}`);
   const stat = lstat(file);
   if (!stat) return;
   if (stat.isSymbolicLink()) {
     const target = statSync(file, { throwIfNoEntry: false });
-    const content = target?.isFile() ? hash(file) : '';
+    const content = target?.isFile() ? hash(file, target.size) : '';
     files.set(file, `link to ${readlinkSync(file)} ${content}`);
   } else {
-    files.set(file, `${stat.mode} ${stat.isFile() ? hash(file) : ''}`);
+    files.set(file, `${stat.mode} ${stat.isFile() ? hash(file, stat.size) : ''}`);
   }
 }
 
 // record() for every file under `folder`. A link below it is recorded, not
 // followed. The folder itself may not be a link: its files would go unseen.
 function recordTree(files, folder) {
+  inTime(`hashing ${folder}`);
   const stat = lstat(folder);
   if (stat?.isSymbolicLink()) throw new Error(`${folder} is a symlink, so its files cannot be checked.`);
   if (!stat?.isDirectory()) return record(files, folder);
@@ -214,6 +232,7 @@ function settingsProblems(project) {
     if (!stat) return [];
     const name = JSON.stringify(label(project, file));
     if (!stat.isFile()) return [`${name} is not a file.`]; // reading a pipe would hang
+    if (tooBig(stat.size)) return [`${name} is bigger than ${MAX_FILE_MB} MB.`];
     const text = readFileSync(file, 'utf8');
     let settings;
     try {
@@ -273,6 +292,41 @@ function currentBranch(git) {
   }
 }
 
+// `pnpm check`, with spawnSync's result. pnpm starts each script in a process group
+// of its own, so the scripts run through a shell that first notes its group. All of
+// them are ended here, however the check finished: nothing it started may run on,
+// unseen, after the second snapshot.
+function runCheck(project, timeout) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'done-gate-'));
+  const shell = path.join(dir, 'sh');
+  const noted = `${shell}.groups`;
+  try {
+    writeFileSync(shell, '#!/bin/sh\necho "$$" >> "$0.groups"\nexec /bin/sh "$@"\n', { mode: 0o755 });
+    writeFileSync(noted, '');
+    const check = spawnSync('pnpm check', {
+      shell: true,
+      detached: true,
+      cwd: project,
+      env: { ...process.env, pnpm_config_script_shell: shell },
+      encoding: 'utf8',
+      maxBuffer: 20 * 1024 * 1024,
+      timeout,
+      killSignal: 'SIGKILL',
+    });
+    for (const group of [check.pid, ...readFileSync(noted, 'utf8').split('\n').map(Number)]) {
+      if (!(group > 1)) continue; // -0 is this hook's own group, and -1 is everyone
+      try {
+        process.kill(-group, 'SIGKILL');
+      } catch {
+        // nothing of it is left
+      }
+    }
+    return check;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // The exit code: 0 lets Claude finish.
 async function gate(input) {
   const again = input.stop_hook_active ? ' again' : '';
@@ -292,9 +346,10 @@ async function gate(input) {
   }
   if (!hasChanges(git)) return 0; // nothing changed: Claude was answering, not building
 
-  // CI's own rules, from the guard beside this hook. Imported here, so that a
-  // missing or broken guard blocks like any other error.
-  const guard = await import(new URL('../../.github/scripts/guard.mjs', import.meta.url).href);
+  // CI's own rules, from the project's guard: the copy the Stop command compared
+  // with HEAD. Imported here, so that a missing or broken one blocks like any other
+  // error.
+  const guard = await import(pathToFileURL(path.join(project, '.github', 'scripts', 'guard.mjs')).href);
   const read = (file) => readFileSync(path.join(project, file), 'utf8');
   const problems = [
     ...guard.checkScripts(read('package.json'), read('.github/check-script.txt')),
@@ -309,27 +364,11 @@ async function gate(input) {
     ['--git-dir', '--git-common-dir'].map((flag) => path.resolve(project, git('rev-parse', flag).trim())),
   );
   const before = snapshot(project, gitDirs);
-  // In a process group of its own, so that a timeout can end all of it.
   const limit = allow(Math.min(CHECK_MS, deadline - Date.now() - AFTER_CHECK_MS), 'pnpm check');
-  const check = spawnSync('pnpm check', {
-    shell: true,
-    detached: true,
-    cwd: project,
-    encoding: 'utf8',
-    maxBuffer: 20 * 1024 * 1024,
-    timeout: limit,
-    killSignal: 'SIGKILL',
-  });
+  const check = runCheck(project, limit);
   let failure = null;
   if (check.error?.code === 'ETIMEDOUT') failure = `pnpm check did not finish within ${limit / 1000} s`;
   else if (check.error || check.status !== 0) failure = 'pnpm check failed';
-  if (check.error) {
-    try {
-      process.kill(-check.pid, 'SIGKILL');
-    } catch {
-      // nothing of it is left
-    }
-  }
   const touched = differences(project, before, snapshot(project, gitDirs));
 
   if (touched.length > 0)
