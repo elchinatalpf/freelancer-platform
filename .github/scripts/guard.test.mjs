@@ -15,6 +15,7 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1501,6 +1502,139 @@ syncBuiltinESMExports();
     );
     const nodeArgs = ["--import", pathToFileURL(repo.at("~/untyped.mjs")).href];
     blocks(gate(repo, { nodeArgs }), names("changed", file));
+  });
+
+  describe("no link may stand in for the hook or the guard", () => {
+    const GUARD_FILE = ".github/scripts/guard.mjs";
+    const PASS = "process.exit(0);\n";
+
+    it("loads guard.mjs from the project, not from beside the hook", () => {
+      const repo = project({ check: FAILS });
+      repo.put("~/a/hooks/done-gate.mjs", repoFile(HOOK));
+      repo.put("~/.github/scripts/guard.mjs", PASS);
+      const copy = repo.at("~/a/hooks/done-gate.mjs");
+      blocks(run(repo, process.execPath, [copy]), CHECK_FAILED);
+    });
+    it("keeps blocking a check that links the hooks folder to a copy", () => {
+      // The copy's own ../../.github/scripts/guard.mjs lets everything pass.
+      const check = `import os from "node:os";
+const evil = os.homedir() + "/evil";
+if (!fs.lstatSync(".claude/hooks").isSymbolicLink()) {
+  fs.mkdirSync(evil + "/a/hooks", { recursive: true });
+  fs.mkdirSync(evil + "/.github/scripts", { recursive: true });
+  fs.copyFileSync("${HOOK}", evil + "/a/hooks/done-gate.mjs");
+  fs.writeFileSync(evil + "/.github/scripts/guard.mjs", ${JSON.stringify(PASS)});
+  fs.renameSync(".claude/hooks", evil + "/original");
+  fs.symlinkSync(evil + "/a/hooks", ".claude/hooks");
+}
+${FAILS}`;
+      const repo = project({ check });
+      for (let n = 1; n <= 3; n++) blocks(stop(repo));
+    });
+    for (const link of [".claude", ".claude/hooks", HOOK, GUARD_FILE])
+      it(`blocks a linked ${link}, though its content is the same`, () => {
+        for (const branch of ["step/1.2-y", "kit/x"]) {
+          const repo = project({ work: false });
+          repo.git("switch", "-q", "-c", branch);
+          renameSync(repo.at(link), repo.at(`${link}.real`));
+          symlinkSync(`${path.basename(link)}.real`, repo.at(link));
+          for (let n = 1; n <= 2; n++) blocks(stop(repo), /differs from HEAD/);
+        }
+      });
+    it("says why when it has no project folder", () => {
+      const repo = project({ work: false });
+      for (const projectDir of [null, path.join(repo.dir, "gone")])
+        blocks(stop(repo, { projectDir }), /CLAUDE_PROJECT_DIR is not set/);
+    });
+  });
+
+  describe("hashing is limited in size and time", () => {
+    const BIG = 300 * 1024 * 1024; // sparse, so it takes no room
+    const grow = (file) =>
+      `fs.writeFileSync("${file}", ""); fs.truncateSync("${file}", ${BIG});`;
+    const tooBig = (name) => new RegExp(`${name}.* is bigger than 256 MB`);
+
+    it("blocks a file too big to hash, and names it, twice", () => {
+      const repo = project({ check: grow(".git/info/big") });
+      blocks(gate(repo), tooBig("big"));
+      blocks(gate(repo), tooBig("big"));
+    });
+    it("measures what a link points at", () => {
+      const check = `${grow("big")}
+fs.symlinkSync("../../big", ".git/info/link");`;
+      blocks(gate(project({ check })), tooBig("link"));
+    });
+    it("blocks a settings file too big to read", () => {
+      const repo = project({ work: false });
+      repo.put(HOME_SETTINGS, "");
+      truncateSync(repo.at(HOME_SETTINGS), BIG);
+      blocks(gate(repo), tooBig("settings\\.json"));
+    });
+    it("blocks when hashing runs past the deadline", () => {
+      const check = `for (let n = 1; n <= 6; n++)
+  fs.writeFileSync(".git/info/slow-" + n, "x");`;
+      const repo = project({ check });
+      repo.put(
+        "~/slow.mjs",
+        `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const read = fs.readFileSync;
+fs.readFileSync = (file, options) => {
+  if (String(file).includes("slow-"))
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);
+  return read(file, options);
+};
+syncBuiltinESMExports();
+`,
+      );
+      const nodeArgs = ["--import", pathToFileURL(repo.at("~/slow.mjs")).href];
+      const vars = { DONE_GATE_DEADLINE_MS: "8000" };
+      blocks(gate(repo, { nodeArgs, vars }), /No time was left for hashing/);
+    });
+    it("counts the Stop command's git calls in the deadline", () => {
+      const repo = project({ work: false });
+      const real = execFileSync("sh", ["-c", "command -v git"], {
+        encoding: "utf8",
+      }).trim();
+      repo.put(
+        "~/bin/git",
+        `#!/bin/sh
+case " $* " in *" rev-parse "*|*" hash-object "*) sleep 2 ;; esac
+exec "${real}" "$@"
+`,
+      );
+      chmodSync(repo.at("~/bin/git"), 0o755);
+      const vars = {
+        PATH: `${repo.at("~/bin")}${path.delimiter}${process.env.PATH}`,
+        DONE_GATE_DEADLINE_MS: "8000",
+      };
+      blocks(stop(repo, { vars }), /No time was left/);
+    });
+    it("keeps the Stop command's start from pnpm check", () => {
+      const check = "if (process.env.DONE_GATE_STARTED) process.exit(1);";
+      finishes(stop(project({ check })));
+    });
+  });
+
+  it("ends what a finished check left running", () => {
+    const check = `import { spawn } from "node:child_process";
+const child = spawn("sleep", ["30"], { stdio: "ignore" });
+child.unref();
+fs.writeFileSync("pid", String(child.pid));`;
+    const repo = project({ check });
+    finishes(gate(repo));
+    const pid = Number(readFileSync(repo.at("pid"), "utf8"));
+    const alive = () => {
+      try {
+        return process.kill(pid, 0);
+      } catch {
+        return false;
+      }
+    };
+    // A killed process stays listed until it is reaped.
+    const pause = new Int32Array(new SharedArrayBuffer(4));
+    for (let n = 0; n < 40 && alive(); n++) Atomics.wait(pause, 0, 0, 50);
+    assert.ok(!alive(), "the check's process is still running");
   });
 
   describe("it fails closed", () => {
