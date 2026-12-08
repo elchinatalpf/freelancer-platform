@@ -55,6 +55,7 @@ Rule: the hook judges the file the edit will really write, after resolving every
 
 ### C · done-gate.mjs (#42–#46)
 Rule: the done-gate checks the project itself, treats anything it cannot read as "changed", blocks when the pins do not match, and blocks whenever it fails.
+Bar: "The done-gate catches mistakes and simple tampering, and fails closed on errors and timeouts. It does not defend against code that runs with the user's permissions and writes to .claude/, .git/ or the user's settings: Claude Code reloads hook settings mid-session (settings docs, 'When edits take effect'), so such code can remove the hook. Group E's sandbox prevents those writes and CI checks what is committed. Reviewers judge done-gate findings against this bar; findings in that class are recorded as limits, not fixed here."
 - All work is in one try; any error exits 2, empty or non-JSON stdin included (R23). The Stop command in `.claude/settings.json` gets `|| exit 2`, as protect-paths has (mine).
 - git and `pnpm check` run in `CLAUDE_PROJECT_DIR`; an unset value blocks (R24).
 - Before running `pnpm check`, it imports `checkScripts` from `.github/scripts/guard.mjs` and runs it on the project's `package.json` and `.github/check-script.txt`. A mismatch, or a missing pin file, blocks with the messages (S7a). With A merged, this also catches lifecycle scripts.
@@ -65,6 +66,9 @@ Rule: the done-gate checks the project itself, treats anything it cannot read as
 - Every git call and `pnpm check` has a timeout below the hook's 600 s, `pnpm check` at most 540 s. A timeout blocks and names what timed out (added after review, 2026-12-07).
 - On every stop, a file that `git ls-files -v` shows as assume-unchanged or skip-worktree blocks and is named (added after review, 2026-12-07).
 - The tamper check takes each entry's type from `lstat`, not from the folder listing (added after review, 2026-12-07).
+- `guard.mjs` is loaded from the project folder. The Stop command also exits 2 when `.claude`, `.claude/hooks`, the hook or the guard is a symlink, and says why when `CLAUDE_PROJECT_DIR` is unset (added after the second review, 2026-12-08).
+- One deadline below 600 s, counted from the Stop command's start, covers the hashing too. A file over 256 MB in what is hashed or read blocks. Either blocks with a message (added after the second review, 2026-12-08).
+- Whatever `pnpm check` left running is ended, however it finished (added after the second review, 2026-12-08).
 - If `origin/main` is missing or the diff fails, the branch counts as changed (S7b).
 - Tamper check (decision 9): just before and just after `pnpm check`, it hashes every file under `.claude/`, `.git/config`, every file under `.git/hooks/` and `.git/info/`, and `~/.claude/settings.json`. A file that was added, removed or changed blocks, and the message names each changed path. A missing file counts as a state of its own, so creating one is a change. This runs even when `pnpm check` passes.
 - New files count even when `.git/info/exclude`, the global excludes file or an untracked `.gitignore` hides them. Only `.gitignore` files committed at HEAD can hide a file (R22).
