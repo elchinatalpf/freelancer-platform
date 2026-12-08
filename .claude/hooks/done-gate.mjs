@@ -5,7 +5,8 @@
 //
 // Claude Code also lets Claude finish when a hook times out, so every git call,
 // `pnpm check` and the hashing stop before that. The Stop command in settings.json
-// runs this file only while it and guard.mjs are as in HEAD, and are not links.
+// runs this file only while it and guard.mjs are as in HEAD, and are not links. It
+// runs it as a child, under an alarm of its own that covers any hang left here.
 //
 // It judges the project in CLAUDE_PROJECT_DIR. On every stop, no settings file may
 // turn the hooks off, no file may be marked so that git does not look at it, and
@@ -38,8 +39,9 @@ const MAX_BUFFER = 256 * 1024 * 1024; // git lists every file in node_modules/
 const MAX_FILE_MB = 256;
 const tooBig = (size) => size > MAX_FILE_MB * 1024 * 1024;
 const USER_SETTINGS = path.join(homedir(), '.claude', 'settings.json');
-// All below the Stop hook's timeout of 600 s, which counts from the Stop command's
-// start. The command passes that on, so that its own git calls count too.
+// All below the Stop command's alarm of 585 s, which is below the Stop hook's
+// timeout of 600 s. Both count from the command's start. It passes that on, so that
+// its own git calls count too.
 const HOOK_MS = 570_000;
 const CHECK_MS = 540_000;
 const GIT_MS = 60_000;
@@ -47,7 +49,7 @@ const GIT_MS = 60_000;
 const LOWERED_MS = Number(process.env.DONE_GATE_TIMEOUT_MS);
 const BUDGET_MS = Math.min(HOOK_MS, Number(process.env.DONE_GATE_DEADLINE_MS) || HOOK_MS);
 const AFTER_CHECK_MS = Math.min(10_000, BUDGET_MS / 10); // kept for the second snapshot
-const deadline = Math.min(Date.now(), Number(process.env.DONE_GATE_STARTED) * 1000 || Date.now()) + BUDGET_MS;
+const deadline = Math.min(Date.now(), Number(process.env.DONE_GATE_STARTED) || Date.now()) + BUDGET_MS;
 delete process.env.DONE_GATE_STARTED; // `pnpm check` does not get it
 // Without GIT_*, git answers for the repository in the project.
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
