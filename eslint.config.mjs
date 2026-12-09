@@ -21,25 +21,39 @@ const ADR_1_MESSAGE =
 const DYNAMIC_DATABASE_CLIENT_IMPORT =
   "ImportExpression[source.type='Literal'][source.value=/^(@neondatabase\\x2fserverless|drizzle-orm|pg|postgres)(\\x2f|$)/iu]";
 
-// Classes of specifier that can name the client without its name. Each source is
-// used twice, as a no-restricted-imports regex pattern (import declarations and
-// export ... from) and as an ImportExpression selector (import("...")).
-const SPECIFIER_CLASSES = [
+// The import paths the repo may write: nothing else is a literal specifier.
+// Case-sensitive, ASCII only. No "?", "#", "%", "!", "\\", whitespace or scheme
+// other than node: (Node and the bundlers rewrite or drop those before resolving
+// the name). SEGMENT is one path segment; NAME_SEGMENT may not be "." or "..",
+// so a package subpath cannot climb out (next/../pg).
+const SEGMENT = "[A-Za-z0-9._-]+";
+const NAME_SEGMENT = "(?!\\.+(?:/|$))[A-Za-z0-9._-]+";
+const PACKAGE_NAME = "[a-z0-9][a-z0-9._-]*";
+const ALLOWED_SHAPES = [
+  // node:fs, node:fs/promises
+  "node:[a-z0-9_/]+",
+  // ./a, ../a/b.js
+  `\\.{1,2}(?:/${SEGMENT})+`,
+  // @/env (tsconfig paths: @/* is ./src/*)
+  `@/${NAME_SEGMENT}(?:/${NAME_SEGMENT})*`,
+  // next/server, @vitest/x, eslint-config-next/core-web-vitals
+  `(?:@${PACKAGE_NAME}/)?${PACKAGE_NAME}(?:/${NAME_SEGMENT})*`,
+];
+
+// Each source is used twice, as a no-restricted-imports regex pattern (import
+// declarations and export ... from) and as an ImportExpression selector
+// (import("...")). The client names are not here: the allowlist lets "pg" through
+// as a package name, and the client rules above reject it.
+const SPECIFIER_RULES = [
   // A path through node_modules reaches the client under another name.
-  { source: "node_modules/", message: ADR_1_MESSAGE },
-  // Node percent-decodes a relative specifier: node%5Fmodules.
-  { source: "%", message: "Percent-encoded import paths are not allowed." },
-  // The file system folds some characters to ASCII: node_moduleſ, postgreſ.
-  // Case-sensitive: under "i", ſ counts as s, so [^\x00-\x7F] would not match it.
+  { source: "node_modules/", caseSensitive: false, message: ADR_1_MESSAGE },
+  // A negative lookahead: it matches, and so rejects, what no shape allows.
+  // Case-sensitive: under "i", ſ would count as s.
   {
-    source: "[^\\x00-\\x7F]",
+    source: `^(?!(?:${ALLOWED_SHAPES.join("|")})$)`,
     caseSensitive: true,
-    message: "Non-ASCII import paths are not allowed.",
-  },
-  // data:, file:, https: and the like load code from outside the name list.
-  {
-    source: "^(?!node:)[a-z][a-z0-9+.-]*:",
-    message: "Only node: URL imports are allowed.",
+    message:
+      "Import paths must be plain ASCII package names, relative paths, @/ or node: (ADR 1 boundary).",
   },
 ];
 
@@ -61,7 +75,7 @@ const eslintConfig = defineConfig([
               message: ADR_1_MESSAGE,
             },
             // Separate objects: a pattern takes group or regex, not both.
-            ...SPECIFIER_CLASSES.map(({ source, caseSensitive, message }) => ({
+            ...SPECIFIER_RULES.map(({ source, caseSensitive, message }) => ({
               regex: source,
               caseSensitive,
               message,
@@ -75,7 +89,7 @@ const eslintConfig = defineConfig([
           selector: DYNAMIC_DATABASE_CLIENT_IMPORT,
           message: ADR_1_MESSAGE,
         },
-        ...SPECIFIER_CLASSES.map(({ source, caseSensitive, message }) => ({
+        ...SPECIFIER_RULES.map(({ source, caseSensitive, message }) => ({
           selector: `ImportExpression[source.type='Literal'][source.value=/${source.replaceAll("/", "\\x2f")}/${caseSensitive ? "u" : "iu"}]`,
           message,
         })),
