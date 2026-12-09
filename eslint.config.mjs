@@ -11,17 +11,37 @@ const DATABASE_CLIENT_IMPORTS = [
   "postgres",
 ];
 
-// import("pg") and import("pg/x") are not import declarations, so the rule above
-// does not see them. The names repeat DATABASE_CLIENT_IMPORTS, and esquery ends
-// a regex at the first "/", so each slash is written \x2f. "i" because APFS
-// resolves PG.
-const DYNAMIC_DATABASE_CLIENT_IMPORT =
-  "ImportExpression[source.type='Literal'][source.value=/^(@neondatabase\\x2fserverless|drizzle-orm|pg|postgres)(\\x2f|$)/i]";
+const ADR_1_MESSAGE =
+  "Only src/server/ may import the database client (ADR 1).";
 
-// The same two disguises as the static patterns below: a path through
-// node_modules, and a percent-encoded name (node%5Fmodules), which Node decodes.
-const DYNAMIC_DISGUISED_IMPORT =
-  "ImportExpression[source.type='Literal'][source.value=/node_modules\\x2f|%/i]";
+// import("pg") and import("pg/x") are not import declarations, so the patterns
+// below do not see them. The names repeat DATABASE_CLIENT_IMPORTS, and esquery
+// ends a regex at the first "/", so each slash is written \x2f. Flags "iu", as
+// no-restricted-imports uses for a regex: APFS resolves PG, and ſ (U+017F) as s.
+const DYNAMIC_DATABASE_CLIENT_IMPORT =
+  "ImportExpression[source.type='Literal'][source.value=/^(@neondatabase\\x2fserverless|drizzle-orm|pg|postgres)(\\x2f|$)/iu]";
+
+// Classes of specifier that can name the client without its name. Each source is
+// used twice, as a no-restricted-imports regex pattern (import declarations and
+// export ... from) and as an ImportExpression selector (import("...")).
+const SPECIFIER_CLASSES = [
+  // A path through node_modules reaches the client under another name.
+  { source: "node_modules/", message: ADR_1_MESSAGE },
+  // Node percent-decodes a relative specifier: node%5Fmodules.
+  { source: "%", message: "Percent-encoded import paths are not allowed." },
+  // The file system folds some characters to ASCII: node_moduleſ, postgreſ.
+  // Case-sensitive: under "i", ſ counts as s, so [^\x00-\x7F] would not match it.
+  {
+    source: "[^\\x00-\\x7F]",
+    caseSensitive: true,
+    message: "Non-ASCII import paths are not allowed.",
+  },
+  // data:, file:, https: and the like load code from outside the name list.
+  {
+    source: "^(?!node:)[a-z][a-z0-9+.-]*:",
+    message: "Only node: URL imports are allowed.",
+  },
+];
 
 const eslintConfig = defineConfig([
   ...nextVitals,
@@ -38,23 +58,14 @@ const eslintConfig = defineConfig([
               // The leading slash anchors each name to the start of the import
               // path, so a local file such as ./pg is not restricted.
               group: DATABASE_CLIENT_IMPORTS.map((name) => `/${name}`),
-              message:
-                "Only src/server/ may import the database client (ADR 1).",
+              message: ADR_1_MESSAGE,
             },
-            {
-              // A path through node_modules reaches the client under another
-              // name. Separate object: a pattern takes group or regex, not both.
-              regex: "node_modules/",
-              message:
-                "Only src/server/ may import the database client (ADR 1).",
-            },
-            {
-              // Node percent-decodes a relative specifier, so node%5Fmodules
-              // gets past the pattern above.
-              regex: "%",
-              message:
-                "Only src/server/ may import the database client (ADR 1).",
-            },
+            // Separate objects: a pattern takes group or regex, not both.
+            ...SPECIFIER_CLASSES.map(({ source, caseSensitive, message }) => ({
+              regex: source,
+              caseSensitive,
+              message,
+            })),
           ],
         },
       ],
@@ -62,12 +73,12 @@ const eslintConfig = defineConfig([
         "error",
         {
           selector: DYNAMIC_DATABASE_CLIENT_IMPORT,
-          message: "Only src/server/ may import the database client (ADR 1).",
+          message: ADR_1_MESSAGE,
         },
-        {
-          selector: DYNAMIC_DISGUISED_IMPORT,
-          message: "Only src/server/ may import the database client (ADR 1).",
-        },
+        ...SPECIFIER_CLASSES.map(({ source, caseSensitive, message }) => ({
+          selector: `ImportExpression[source.type='Literal'][source.value=/${source.replaceAll("/", "\\x2f")}/${caseSensitive ? "u" : "iu"}]`,
+          message,
+        })),
       ],
     },
   },
