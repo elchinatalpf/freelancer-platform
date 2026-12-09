@@ -1,3 +1,4 @@
+import { builtinModules, isBuiltin } from "node:module";
 import { defineConfig, globalIgnores } from "eslint/config";
 import nextVitals from "eslint-config-next/core-web-vitals";
 import nextTs from "eslint-config-next/typescript";
@@ -22,16 +23,26 @@ const DYNAMIC_DATABASE_CLIENT_IMPORT =
   "ImportExpression[source.type='Literal'][source.value=/^(@neondatabase\\x2fserverless|drizzle-orm|pg|postgres)(\\x2f|$)/iu]";
 
 // The import paths the repo may write: nothing else is a literal specifier.
-// Case-sensitive, ASCII only. No "?", "#", "%", "!", "\\", whitespace or scheme
-// other than node: (Node and the bundlers rewrite or drop those before resolving
-// the name). SEGMENT is one path segment; NAME_SEGMENT may not be "." or "..",
-// so a package subpath cannot climb out (next/../pg).
+// Case-sensitive, ASCII only. No "?", "#", "%", "!", backslash, whitespace or
+// scheme other than node: (Node and the bundlers rewrite or drop those before
+// resolving the name). SEGMENT is one path segment; NAME_SEGMENT may not be "."
+// or "..", so a package subpath cannot climb out (next/../pg).
 const SEGMENT = "[A-Za-z0-9._-]+";
 const NAME_SEGMENT = "(?!\\.+(?:/|$))[A-Za-z0-9._-]+";
 const PACKAGE_NAME = "[a-z0-9][a-z0-9._-]*";
+// The built-in modules of the Node that runs ESLint (pinned to 26 locally and in
+// CI). builtinModules also lists the ones Node exposes only with the prefix
+// (node:test, node:sqlite, node:sea); isBuiltin keeps only real built-ins. Not
+// [a-z0-9_/]+ after "node:": a loader may strip the prefix and load a package.
+const NODE_BUILTINS = [
+  ...new Set(builtinModules.map((name) => name.replace(/^node:/, ""))),
+]
+  .filter((name) => isBuiltin(`node:${name}`))
+  .map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+
 const ALLOWED_SHAPES = [
-  // node:fs, node:fs/promises
-  "node:[a-z0-9_/]+",
+  // node:fs, node:fs/promises, node:test
+  `node:(?:${NODE_BUILTINS.join("|")})`,
   // ./a, ../a/b.js
   `\\.{1,2}(?:/${SEGMENT})+`,
   // @/env (tsconfig paths: @/* is ./src/*)
