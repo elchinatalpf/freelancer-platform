@@ -18,6 +18,11 @@ const DATABASE_CLIENT_IMPORTS = [
 const DYNAMIC_DATABASE_CLIENT_IMPORT =
   "ImportExpression[source.type='Literal'][source.value=/^(@neondatabase\\x2fserverless|drizzle-orm|pg|postgres)(\\x2f|$)/i]";
 
+// The same two disguises as the static patterns below: a path through
+// node_modules, and a percent-encoded name (node%5Fmodules), which Node decodes.
+const DYNAMIC_DISGUISED_IMPORT =
+  "ImportExpression[source.type='Literal'][source.value=/node_modules\\x2f|%/i]";
+
 const eslintConfig = defineConfig([
   ...nextVitals,
   ...nextTs,
@@ -43,6 +48,13 @@ const eslintConfig = defineConfig([
               message:
                 "Only src/server/ may import the database client (ADR 1).",
             },
+            {
+              // Node percent-decodes a relative specifier, so node%5Fmodules
+              // gets past the pattern above.
+              regex: "%",
+              message:
+                "Only src/server/ may import the database client (ADR 1).",
+            },
           ],
         },
       ],
@@ -50,6 +62,10 @@ const eslintConfig = defineConfig([
         "error",
         {
           selector: DYNAMIC_DATABASE_CLIENT_IMPORT,
+          message: "Only src/server/ may import the database client (ADR 1).",
+        },
+        {
+          selector: DYNAMIC_DISGUISED_IMPORT,
           message: "Only src/server/ may import the database client (ADR 1).",
         },
       ],
