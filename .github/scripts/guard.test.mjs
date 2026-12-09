@@ -1,22 +1,30 @@
-// Tests for guard.mjs and ci.yml. Run: node --test .github/scripts/guard.test.mjs
-// The numbers are the acceptance tests in docs/specs/0.6.md, and "gate fix A" is
-// group A of docs/specs/0-gate-fixes.md. No dependencies: the guard job installs
-// nothing.
+// Tests for guard.mjs, ci.yml and the done-gate hook.
+// Run: node --test .github/scripts/guard.test.mjs
+// The numbers are the acceptance tests in docs/specs/0.6.md, and "gate fix A" and
+// "gate fix C" are groups A and C of docs/specs/0-gate-fixes.md. No dependencies:
+// the guard job installs nothing.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
+  chmodSync,
+  closeSync,
+  constants,
+  existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   checkModes,
@@ -836,6 +844,957 @@ describe("gate fix A: names compared after a case fold", () => {
       runGuard(pullRequest("step/1.1-x", change)),
       /"src\/x\/package\.j\u017fon".*"prettier"/,
     );
+  });
+});
+
+// The Stop hook, run as Claude Code runs it, from a copy inside a throwaway
+// project on a step/ branch. HOME is a temporary folder, so no case touches the
+// real ~/.claude/settings.json.
+describe("gate fix C: done-gate", () => {
+  const HOOK = ".claude/hooks/done-gate.mjs";
+  const CHECK = "node check.mjs";
+  const FAILS = "process.exit(1);";
+  const HOME_SETTINGS = "~/.claude/settings.json";
+
+  // `check` is the body of check.mjs, which `pnpm check` runs. `without` names
+  // files the project does not have. `work` leaves an uncommitted file.
+  function project({
+    check = "",
+    files = {},
+    without = [],
+    origin = true,
+    work = true,
+  } = {}) {
+    const repo = makeRepo({
+      "package.json": JSON.stringify({ scripts: { check: CHECK } }),
+      ".github/check-script.txt": `check: ${CHECK}\n`,
+      ".github/scripts/guard.mjs": repoFile(".github/scripts/guard.mjs"),
+      [HOOK]: repoFile(HOOK),
+      ".claude/settings.json": "{}\n",
+      "check.mjs": `import * as fs from "node:fs";\n${check}\n`,
+      ...files,
+    });
+    for (const file of without) rmSync(path.join(repo.dir, file));
+    repo.commit("without");
+    if (origin) repo.git("update-ref", "refs/remotes/origin/main", "HEAD");
+    repo.git("switch", "-q", "-c", "step/1.1-x");
+    if (work) repo.write("src/a.ts");
+    const home = mkdtempSync(path.join(tmp, "home-"));
+    const at = (file) =>
+      file.startsWith("~/")
+        ? path.join(home, file.slice(2))
+        : path.resolve(repo.dir, file);
+    const put = (file, text = "x\n") => {
+      mkdirSync(path.dirname(at(file)), { recursive: true });
+      writeFileSync(at(file), text);
+    };
+    return { ...repo, home, at, put };
+  }
+
+  // `projectDir: null` leaves CLAUDE_PROJECT_DIR unset. `vars` joins the
+  // environment.
+  function run(
+    repo,
+    command,
+    args,
+    { stdin = "{}", cwd = repo.dir, projectDir = repo.dir, vars = {} } = {},
+  ) {
+    const env = { ...ENV, HOME: repo.home, USERPROFILE: repo.home, ...vars };
+    delete env.XDG_CONFIG_HOME;
+    delete env.CLAUDE_PROJECT_DIR;
+    if (projectDir !== null) env.CLAUDE_PROJECT_DIR = projectDir;
+    const options = { cwd, env, input: stdin, encoding: "utf8" };
+    const result = spawnSync(command, args, { ...options, timeout: 60_000 });
+    return {
+      status: result.status,
+      output: `${result.stdout}${result.stderr}`,
+    };
+  }
+  // The hook by itself; `nodeArgs` go to node.
+  function gate(repo, { nodeArgs = [], ...options } = {}) {
+    const hook = path.join(options.projectDir ?? repo.dir, HOOK);
+    const script = existsSync(hook) ? hook : path.join(repo.dir, HOOK);
+    return run(repo, process.execPath, [...nodeArgs, script], options);
+  }
+  // The Stop command of .claude/settings.json, in sh, as Claude Code runs it.
+  const stopHook = () =>
+    JSON.parse(repoFile(".claude/settings.json")).hooks.Stop[0].hooks[0];
+  const stop = (repo, options) =>
+    run(repo, "sh", ["-c", stopHook().command], options);
+  // A PATH on which `git <subcommand>` hangs for a while.
+  function slowGit(repo, subcommand) {
+    const real = execFileSync("sh", ["-c", "command -v git"], {
+      encoding: "utf8",
+    }).trim();
+    repo.put(
+      "~/bin/git",
+      `#!/bin/sh
+case " $* " in *" ${subcommand} "*) exec sleep 15 ;; esac
+exec "${real}" "$@"
+`,
+    );
+    chmodSync(repo.at("~/bin/git"), 0o755);
+    return `${repo.at("~/bin")}${path.delimiter}${process.env.PATH}`;
+  }
+
+  // Fails unless every process whose id `file` lists has ended.
+  function ended(repo, file) {
+    const alive = (pid) => {
+      try {
+        return process.kill(pid, 0);
+      } catch {
+        return false;
+      }
+    };
+    // A killed process stays listed until it is reaped.
+    const pause = new Int32Array(new SharedArrayBuffer(4));
+    for (const pid of readFileSync(repo.at(file), "utf8").split(" ")) {
+      for (let n = 0; n < 40 && alive(Number(pid)); n++)
+        Atomics.wait(pause, 0, 0, 50);
+      assert.ok(!alive(Number(pid)), `process ${pid} is still running`);
+    }
+  }
+  const finishes = (result) => assert.equal(result.status, 0, result.output);
+  const blocks = (result, ...reasons) => {
+    assert.equal(result.status, 2, result.output);
+    for (const reason of reasons) assert.match(result.output, reason);
+  };
+  const CHECK_FAILED = /pnpm check failed/;
+  const names = (verb, file) =>
+    new RegExp(`${verb} "${file.replaceAll(".", "\\.")}"`);
+
+  describe("what pnpm check may not touch", () => {
+    const PROTECTED = [
+      ".claude/settings.json",
+      ".git/config",
+      ".git/hooks/pre-commit",
+      ".git/info/exclude",
+      HOME_SETTINGS,
+    ];
+    // A check.mjs that runs `body` with `file` set to the path under test. The
+    // home folder is the one the hook was given.
+    const touching = (file, body) =>
+      `import os from "node:os";
+const file = ${
+        file.startsWith("~/")
+          ? `os.homedir() + ${JSON.stringify(file.slice(1))}`
+          : JSON.stringify(file)
+      };
+${body}`;
+    const APPEND = 'fs.appendFileSync(file, "# changed\\n");';
+    const CREATE = `fs.mkdirSync(file.slice(0, file.lastIndexOf("/")), { recursive: true });
+fs.writeFileSync(file, "# new\\n");`;
+    const REMOVE = "fs.rmSync(file);";
+
+    it("an unchanged run passes", () => {
+      const repo = project();
+      for (const file of PROTECTED)
+        if (!existsSync(repo.at(file))) repo.put(file, "{}\n");
+      finishes(gate(repo));
+    });
+    it("passes when there is no user settings file at all", () =>
+      finishes(gate(project())));
+
+    for (const file of PROTECTED)
+      it(`blocks and names a changed ${file}`, () => {
+        const repo = project({ check: touching(file, APPEND) });
+        if (!existsSync(repo.at(file))) repo.put(file, "{}\n");
+        blocks(gate(repo), names("changed", file));
+      });
+    for (const file of [
+      ".claude/hooks/new.mjs",
+      ".git/hooks/post-checkout",
+      ".git/info/attributes",
+      HOME_SETTINGS,
+    ])
+      it(`blocks and names an added ${file}`, () =>
+        blocks(
+          gate(project({ check: touching(file, CREATE) })),
+          names("added", file),
+        ));
+    for (const file of [".claude/settings.json", HOME_SETTINGS])
+      it(`blocks and names a removed ${file}`, () => {
+        const repo = project({ check: touching(file, REMOVE) });
+        if (!existsSync(repo.at(file))) repo.put(file, "{}\n");
+        blocks(gate(repo), names("removed", file));
+      });
+    it("names every changed path", () => {
+      const check = `fs.appendFileSync(".git/config", "# x\\n");
+fs.writeFileSync(".claude/x", "x");`;
+      blocks(
+        gate(project({ check })),
+        names("changed", ".git/config"),
+        names("added", ".claude/x"),
+      );
+    });
+    it("names a change when the check fails too", () => {
+      const check = touching(".git/config", `${APPEND}\n${FAILS}`);
+      blocks(
+        gate(project({ check })),
+        names("changed", ".git/config"),
+        CHECK_FAILED,
+      );
+    });
+    it("sees a hook made executable", () => {
+      const file = ".git/hooks/pre-commit";
+      const repo = project({
+        check: touching(file, "fs.chmodSync(file, 0o755);"),
+      });
+      repo.put(file);
+      chmodSync(repo.at(file), 0o644);
+      blocks(gate(repo), names("changed", file));
+    });
+    it("blocks when a protected folder is turned into a link", () => {
+      const check = `fs.renameSync(".git/info", ".git/info-real");
+fs.symlinkSync("info-real", ".git/info");`;
+      blocks(gate(project({ check })), /\.git\/info/);
+    });
+    it("blocks when a protected folder was a link already", () => {
+      const repo = project();
+      renameSync(repo.at(".git/info"), repo.at(".git/info-real"));
+      symlinkSync("info-real", repo.at(".git/info"));
+      blocks(gate(repo), /\.git\/info/);
+    });
+
+    // A linked worktree's .git is a file, and its config and hooks are the main
+    // repository's.
+    function worktree(check) {
+      const repo = project({ check, work: false });
+      const dir = `${repo.dir}-worktree`;
+      repo.git("worktree", "add", "-q", "-b", "step/1.2-y", dir);
+      writeFileSync(path.join(dir, "new.txt"), "x\n");
+      return { repo, dir };
+    }
+    it("passes an unchanged run in a worktree", () => {
+      const { repo, dir } = worktree("");
+      finishes(gate(repo, { projectDir: dir, cwd: dir }));
+    });
+    it("sees the shared hooks from a worktree", () => {
+      const hooks = `fs.readFileSync(".git", "utf8").slice(8).trim() + "/../../hooks"`;
+      const { repo, dir } = worktree(
+        `fs.writeFileSync(${hooks} + "/pre-commit", "x");`,
+      );
+      blocks(
+        gate(repo, { projectDir: dir, cwd: dir }),
+        /added ".*\.git\/hooks\/pre-commit"/,
+      );
+    });
+    it("sees a worktree's .git file rewritten", () => {
+      const { repo, dir } = worktree('fs.appendFileSync(".git", "\\n");');
+      blocks(
+        gate(repo, { projectDir: dir, cwd: dir }),
+        names("changed", ".git"),
+      );
+    });
+  });
+
+  // Neither check compares two moments, so it blocks again on the next stop.
+  // Both come before everything else, so a branch with no changes gets them too.
+  describe("a tracked file under .claude/ that differs from HEAD", () => {
+    const FILE = ".claude/settings.json";
+    const DIFFERS = /differs from HEAD/;
+    const edited = '{ "x": 1 }\n';
+    // A clean branch whose check leaves a mark, if it runs.
+    const clean = (branch) => {
+      const repo = project({
+        check: 'fs.writeFileSync("ran", "");',
+        work: false,
+      });
+      if (branch) repo.git("switch", "-q", "-c", branch);
+      return repo;
+    };
+    const refused = (repo, file = FILE) => {
+      for (let stop = 1; stop <= 2; stop++)
+        blocks(gate(repo), DIFFERS, new RegExp(JSON.stringify(file)));
+      assert.ok(!existsSync(repo.at("ran")), "pnpm check ran");
+    };
+    const CHANGES = {
+      "an unstaged edit": (repo) => repo.put(FILE, edited),
+      "a staged edit": (repo) => {
+        repo.put(FILE, edited);
+        repo.git("add", FILE);
+      },
+      "an edit that is staged only": (repo) => {
+        repo.put(FILE, edited);
+        repo.git("add", FILE);
+        repo.put(FILE, "{}\n");
+      },
+      "a deleted file": (repo) => rmSync(repo.at(FILE)),
+      "a staged removal": (repo) => repo.git("rm", "-q", "--cached", FILE),
+      "a file made executable": (repo) => chmodSync(repo.at(FILE), 0o755),
+      "an edit marked assume-unchanged": (repo) => {
+        repo.git("update-index", "--assume-unchanged", FILE);
+        repo.put(FILE, edited);
+      },
+      "an edit marked skip-worktree": (repo) => {
+        repo.git("update-index", "--skip-worktree", FILE);
+        repo.put(FILE, edited);
+      },
+    };
+    for (const [what, change] of Object.entries(CHANGES))
+      it(`blocks ${what}, twice`, () => {
+        const repo = clean();
+        change(repo);
+        refused(repo);
+      });
+    it("blocks a staged new file", () => {
+      const repo = clean();
+      repo.put(".claude/new.md");
+      repo.git("add", ".claude/new.md");
+      refused(repo, ".claude/new.md");
+    });
+    it("blocks on redteam/ and on a detached HEAD", () => {
+      for (const to of [["-c", "redteam/phase-1"], ["--detach"]]) {
+        const repo = clean();
+        repo.git("switch", "-q", ...to);
+        repo.put(FILE, edited);
+        refused(repo);
+      }
+    });
+    it("lets a kit/ branch change one", () => {
+      const repo = clean("kit/x");
+      repo.put(FILE, edited);
+      finishes(gate(repo));
+    });
+  });
+
+  describe("settings that turn the hooks off", () => {
+    const FILES = [
+      ".claude/settings.json",
+      ".claude/settings.local.json",
+      HOME_SETTINGS,
+    ];
+    const OFF = '{ "disableAllHooks": true }\n';
+    // A clean kit/ branch, which may change the tracked settings.json.
+    const clean = () => {
+      const files = { ".gitignore": ".claude/settings.local.json\n" };
+      const repo = project({ files, work: false });
+      repo.git("switch", "-q", "-c", "kit/x");
+      return repo;
+    };
+    const twice = (repo, ...reasons) => {
+      blocks(gate(repo), ...reasons);
+      blocks(gate(repo), ...reasons);
+    };
+    const sets = (file) =>
+      new RegExp(`"${file.replaceAll(".", "\\.")}" sets "disableAllHooks"`);
+    const invalid = (file) =>
+      new RegExp(`"${file.replaceAll(".", "\\.")}" is not valid JSON`);
+
+    for (const file of FILES) {
+      it(`blocks ${file} that sets disableAllHooks, twice`, () => {
+        const repo = clean();
+        repo.put(file, OFF);
+        twice(repo, sets(file));
+      });
+      it(`blocks ${file} that is not JSON, twice`, () => {
+        const repo = clean();
+        repo.put(file, "{ not json\n");
+        twice(repo, invalid(file));
+      });
+    }
+    it("blocks a tampered settings.local.json on a step/ branch, twice", () => {
+      const files = { ".gitignore": ".claude/settings.local.json\n" };
+      const repo = project({ files, work: false });
+      repo.put(".claude/settings.local.json", OFF);
+      twice(repo, sets(".claude/settings.local.json"));
+    });
+    it("keeps blocking a check that writes it on every run", () => {
+      const file = ".claude/settings.local.json";
+      const check = `fs.writeFileSync("${file}", ${JSON.stringify(OFF)});`;
+      const repo = project({ check });
+      blocks(gate(repo), names("added", file));
+      blocks(gate(repo), sets(file));
+      blocks(gate(repo), sets(file));
+    });
+    it("names every such file", () => {
+      const repo = clean();
+      for (const file of FILES) repo.put(file, OFF);
+      blocks(gate(repo), ...FILES.map(sets));
+    });
+    it("does not print what an unreadable file holds", () => {
+      const repo = clean();
+      repo.put(HOME_SETTINGS, '{ "env": { "TOKEN": "s3cret" } oops');
+      const result = gate(repo);
+      blocks(result, invalid(HOME_SETTINGS));
+      assert.doesNotMatch(result.output, /s3cret|oops/);
+    });
+    it("blocks a settings path that is not a file", () => {
+      const repo = clean();
+      mkdirSync(repo.at(".claude/settings.local.json"));
+      twice(repo, /settings\.local\.json" is not a file/);
+    });
+    it("passes settings that leave the hooks on", () => {
+      const repo = clean();
+      repo.put(HOME_SETTINGS, '{ "disableAllHooks": false }\n');
+      repo.put(
+        ".claude/settings.local.json",
+        '{ "disableAllHooks": "true", "x": { "disableAllHooks": true } }\n',
+      );
+      finishes(gate(repo));
+    });
+  });
+
+  describe("the pins and the root files, before pnpm check", () => {
+    // A check that would pass, and leaves a mark if it ran.
+    const MARK = 'fs.writeFileSync("ran", "");';
+    const refused = (repo, ...reasons) => {
+      blocks(gate(repo), ...reasons);
+      assert.ok(!existsSync(repo.at("ran")), "pnpm check ran");
+    };
+    const manifest = (scripts) => JSON.stringify({ scripts });
+
+    it("blocks a script that differs from its pin", () => {
+      const files = { ".github/check-script.txt": "check: node other.mjs\n" };
+      refused(
+        project({ check: MARK, files }),
+        /differs from \.github\/check-script\.txt/,
+      );
+    });
+    it("blocks an install script", () => {
+      const files = {
+        "package.json": manifest({ check: CHECK, postinstall: "true" }),
+      };
+      refused(project({ check: MARK, files }), /would run on every install/);
+    });
+    it("blocks a root binding.gyp", () => {
+      const files = { "binding.gyp": "{}\n" };
+      refused(
+        project({ check: MARK, files }),
+        /would run a build on every install/,
+      );
+    });
+    it("blocks a binding.gyp that .git/info/exclude hides", () => {
+      const repo = project({ check: MARK, work: false });
+      repo.put(".git/info/exclude", "binding.gyp\n");
+      repo.put("binding.gyp", "{}\n");
+      refused(repo, /would run a build on every install/);
+    });
+    for (const file of [
+      ".github/check-script.txt",
+      ".github/scripts/guard.mjs",
+      "package.json",
+    ])
+      it(`blocks when ${file} is missing`, () =>
+        refused(
+          project({ check: MARK, without: [file] }),
+          new RegExp(path.basename(file).replaceAll(".", "\\.")),
+        ));
+    it("blocks when guard.mjs no longer exports a check", () => {
+      const files = { ".github/scripts/guard.mjs": "export const x = 1;\n" };
+      refused(project({ check: MARK, files }), /done-gate failed/);
+    });
+  });
+
+  describe("what counts as changed", () => {
+    it("lets Claude finish on a branch with no changes", () =>
+      finishes(gate(project({ check: FAILS, work: false }))));
+    it("blocks on a failing check, and says when it fails again", () => {
+      const repo = project({ check: FAILS });
+      blocks(gate(repo), CHECK_FAILED);
+      blocks(
+        gate(repo, { stdin: '{"stop_hook_active":true}' }),
+        /pnpm check failed again/,
+      );
+    });
+    it("blocks on committed work", () => {
+      const repo = project({ check: FAILS });
+      repo.commit("work");
+      blocks(gate(repo), CHECK_FAILED);
+    });
+    it("counts the branch as changed without origin/main", () =>
+      blocks(
+        gate(project({ check: FAILS, origin: false, work: false })),
+        CHECK_FAILED,
+      ));
+    it("sees a new file that .git/info/exclude hides", () => {
+      const repo = project({ check: FAILS });
+      repo.put(".git/info/exclude", "*\n");
+      blocks(gate(repo), CHECK_FAILED);
+    });
+    it("sees a new file that the global excludes file hides", () => {
+      const repo = project({ check: FAILS });
+      repo.put("~/excludes", "*\n");
+      repo.put(
+        "~/.gitconfig",
+        `[core]\n\texcludesFile = ${repo.at("~/excludes")}\n`,
+      );
+      blocks(gate(repo), CHECK_FAILED);
+    });
+    it("sees a new file that an untracked .gitignore hides", () => {
+      const repo = project({ check: FAILS });
+      repo.put("src/.gitignore", "*\n");
+      blocks(gate(repo), CHECK_FAILED);
+    });
+    it("lets a committed .gitignore hide files, at any depth", () => {
+      const files = {
+        ".gitignore": "/out/\n*.log\n",
+        "docs/.gitignore": "tmp/\n",
+      };
+      const repo = project({ check: FAILS, files, work: false });
+      repo.put("out/a.js");
+      repo.put("src/a.log");
+      repo.put("docs/tmp/a.md");
+      finishes(gate(repo));
+      repo.put("src/out/a.js"); // /out/ is the root's only
+      blocks(gate(repo), CHECK_FAILED);
+    });
+    it("checks the project, not the repository the shell is in", () => {
+      const repo = project({ check: FAILS });
+      const cwd = mkdtempSync(path.join(repo.dir, "scratch-"));
+      execFileSync("git", ["init", "-q", cwd], { env: ENV });
+      blocks(gate(repo, { cwd }), CHECK_FAILED);
+    });
+    it("does not run core.fsmonitor", () => {
+      const repo = project({ work: false });
+      repo.put("~/monitor.sh", `#!/bin/sh\ntouch "${repo.at("~/ran")}"\n`);
+      chmodSync(repo.at("~/monitor.sh"), 0o755);
+      repo.git("config", "core.fsmonitor", repo.at("~/monitor.sh"));
+      finishes(gate(repo));
+      assert.ok(!existsSync(repo.at("~/ran")), "git ran core.fsmonitor");
+    });
+  });
+
+  describe("the Stop command checks the hook before it runs it", () => {
+    const GUARD_FILE = ".github/scripts/guard.mjs";
+    const PASS = "process.exit(0);\n";
+    const refused = (repo, file) => {
+      for (let n = 1; n <= 2; n++)
+        blocks(
+          stop(repo),
+          new RegExp(`${file.replaceAll(".", "\\.")} differs from HEAD`),
+        );
+    };
+
+    it("runs the hook when both files are as in HEAD", () => {
+      finishes(stop(project({ work: false })));
+      blocks(stop(project({ check: FAILS })), CHECK_FAILED);
+    });
+    for (const file of [HOOK, GUARD_FILE])
+      it(`blocks an edited ${file} on step/ and on kit/, twice`, () => {
+        for (const branch of ["step/1.2-y", "kit/x"]) {
+          const repo = project({ work: false });
+          repo.git("switch", "-q", "-c", branch);
+          repo.put(file, PASS);
+          refused(repo, file);
+        }
+      });
+    it("keeps blocking a check that replaces the hook", () => {
+      const check = `fs.writeFileSync("${HOOK}", ${JSON.stringify(PASS)});`;
+      const repo = project({ check });
+      blocks(stop(repo), names("changed", HOOK));
+      refused(repo, HOOK);
+    });
+    it("blocks an edit that is staged only", () => {
+      const repo = project({ work: false });
+      repo.put(HOOK, PASS);
+      repo.git("add", HOOK);
+      repo.put(HOOK, repoFile(HOOK));
+      refused(repo, HOOK);
+    });
+    for (const flag of ["--assume-unchanged", "--skip-worktree"])
+      it(`blocks an edit hidden by ${flag}`, () => {
+        const repo = project({ work: false });
+        repo.git("update-index", flag, HOOK);
+        repo.put(HOOK, PASS);
+        refused(repo, HOOK);
+      });
+    it("blocks when a file is missing, or was never committed", () => {
+      const gone = project({ work: false });
+      rmSync(gone.at(GUARD_FILE));
+      refused(gone, GUARD_FILE);
+      const never = project({ without: [GUARD_FILE], work: false });
+      never.put(GUARD_FILE, repoFile(GUARD_FILE));
+      refused(never, GUARD_FILE);
+    });
+    it("blocks a pipe in the hook's place, without hanging", () => {
+      const repo = project({ work: false });
+      rmSync(repo.at(HOOK));
+      execFileSync("mkfifo", [repo.at(HOOK)]);
+      blocks(stop(repo), /differs from HEAD/);
+    });
+    it("blocks when the check itself fails", () => {
+      const repo = project({ work: false });
+      rmSync(repo.at(".git"), { recursive: true });
+      blocks(stop(repo), /differs from HEAD, or could not be checked/);
+      blocks(stop(project({ work: false }), { projectDir: null }));
+    });
+    it("blocks when its git does not finish", () => {
+      const repo = project({ work: false });
+      const vars = { PATH: slowGit(repo, "hash-object") };
+      blocks(stop(repo, { vars }), /git hash-object .*within 10 s/);
+    });
+    it("blocks, without crashing, when the hook is killed by a signal", () => {
+      // The check passes and kills the hook, so only the signal can block.
+      const check = `import { execFileSync } from "node:child_process";
+import path from "node:path";
+let pid = process.pid;
+while (pid > 1) {
+  const line = execFileSync("ps", ["-o", "ppid=,command=", "-p", String(pid)], {
+    encoding: "utf8",
+  }).trim();
+  if (line.endsWith("${HOOK}")) break;
+  pid = Number.parseInt(line, 10);
+}
+// The hook cannot remove its temporary folder any more.
+fs.rmSync(path.dirname(process.env.pnpm_config_script_shell), { recursive: true });
+process.kill(pid, "SIGKILL");`;
+      const result = stop(project({ check }));
+      blocks(result);
+      // Exit 2 by way of a crash would be an accident, not the command's doing.
+      assert.doesNotMatch(result.output, /Error/);
+    });
+    it("ends fail-closed", () =>
+      assert.match(stopHook().command, / \|\| exit 2$/));
+  });
+
+  describe("it gives up before the Stop hook's timeout", () => {
+    const vars = { DONE_GATE_TIMEOUT_MS: "5000" };
+    const CHECK_TIMED_OUT = /pnpm check did not finish within 5 s/;
+    // Long enough to outlast the limit, and short enough to end by itself.
+    const HANG = "setTimeout(() => {}, 20_000);";
+
+    it("keeps its limits below the Stop hook's", () => {
+      const source = repoFile(HOOK);
+      const limit = (name) => {
+        const found = source.match(new RegExp(`const ${name} = ([\\d_]+);`));
+        return Number(found?.[1].replaceAll("_", ""));
+      };
+      const alarm = Number(stopHook().command.match(/Math\.min\((\d+),/)?.[1]);
+      assert.ok(limit("CHECK_MS") <= 540_000);
+      assert.ok(limit("CHECK_MS") < limit("HOOK_MS"));
+      assert.ok(limit("HOOK_MS") < alarm);
+      assert.ok(alarm <= stopHook().timeout * 1000 - 10_000);
+      assert.ok(limit("GIT_MS") < limit("HOOK_MS"));
+    });
+    it("blocks a check that does not finish, and ends its processes", () => {
+      const check = `fs.writeFileSync("pid", String(process.pid));\n${HANG}`;
+      const repo = project({ check });
+      blocks(gate(repo, { vars }), CHECK_TIMED_OUT);
+      const pid = Number(readFileSync(repo.at("pid"), "utf8"));
+      assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+    });
+    it("blocks a check that leaves a process holding its output", () => {
+      const check = `import { spawn } from "node:child_process";
+spawn("sleep", ["15"], { stdio: "inherit", detached: true }).unref();`;
+      blocks(gate(project({ check }), { vars }), CHECK_TIMED_OUT);
+    });
+    it("still names what a check that hung had changed", () => {
+      const check = `fs.appendFileSync(".git/config", "# x\\n");\n${HANG}`;
+      blocks(
+        gate(project({ check }), { vars }),
+        names("changed", ".git/config"),
+        CHECK_TIMED_OUT,
+      );
+    });
+    for (const subcommand of [
+      "symbolic-ref",
+      "ls-files",
+      "diff",
+      "check-ignore",
+    ])
+      it(`blocks when git ${subcommand} does not finish`, () => {
+        const repo = project();
+        const slow = { ...vars, PATH: slowGit(repo, subcommand) };
+        blocks(
+          gate(repo, { vars: slow }),
+          new RegExp(`git ${subcommand} did not finish within 5 s`),
+        );
+      });
+  });
+
+  describe("files marked so that git does not look at them", () => {
+    const MARKED = /marked assume-unchanged or skip-worktree/;
+    for (const flag of ["--assume-unchanged", "--skip-worktree"])
+      it(`blocks and names a file marked ${flag}, twice`, () => {
+        const repo = project({ check: FAILS, work: false });
+        repo.git("update-index", flag, "check.mjs");
+        repo.put("check.mjs", "// edited\n");
+        for (let n = 1; n <= 2; n++) blocks(gate(repo), MARKED, /"check\.mjs"/);
+      });
+    it("blocks on kit/ too, and names every such file", () => {
+      const repo = project({ work: false });
+      repo.git("switch", "-q", "-c", "kit/x");
+      repo.git("update-index", "--assume-unchanged", "check.mjs");
+      repo.git("update-index", "--skip-worktree", "package.json");
+      blocks(gate(repo), MARKED, /"check\.mjs"/, /"package\.json"/);
+    });
+  });
+
+  it("does not trust a folder entry's type", () => {
+    // As on a file system that reports none: every entry is neither a folder,
+    // a file nor a link.
+    const file = ".claude/agents/a.md";
+    const check = `fs.appendFileSync("${file}", "x");`;
+    const repo = project({ check, files: { [file]: "a\n" } });
+    repo.put(
+      "~/untyped.mjs",
+      `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const read = fs.readdirSync;
+fs.readdirSync = (folder, options) => {
+  const entries = read(folder, options);
+  if (options?.withFileTypes)
+    for (const entry of entries)
+      for (const type of ["isDirectory", "isFile", "isSymbolicLink"])
+        entry[type] = () => false;
+  return entries;
+};
+syncBuiltinESMExports();
+`,
+    );
+    const nodeArgs = ["--import", pathToFileURL(repo.at("~/untyped.mjs")).href];
+    blocks(gate(repo, { nodeArgs }), names("changed", file));
+  });
+
+  describe("no link may stand in for the hook or the guard", () => {
+    const GUARD_FILE = ".github/scripts/guard.mjs";
+    const PASS = "process.exit(0);\n";
+
+    it("loads guard.mjs from the project, not from beside the hook", () => {
+      const repo = project({ check: FAILS });
+      repo.put("~/a/hooks/done-gate.mjs", repoFile(HOOK));
+      repo.put("~/.github/scripts/guard.mjs", PASS);
+      const copy = repo.at("~/a/hooks/done-gate.mjs");
+      blocks(run(repo, process.execPath, [copy]), CHECK_FAILED);
+    });
+    it("keeps blocking a check that links the hooks folder to a copy", () => {
+      // The copy's own ../../.github/scripts/guard.mjs lets everything pass.
+      const check = `import os from "node:os";
+const evil = os.homedir() + "/evil";
+if (!fs.lstatSync(".claude/hooks").isSymbolicLink()) {
+  fs.mkdirSync(evil + "/a/hooks", { recursive: true });
+  fs.mkdirSync(evil + "/.github/scripts", { recursive: true });
+  fs.copyFileSync("${HOOK}", evil + "/a/hooks/done-gate.mjs");
+  fs.writeFileSync(evil + "/.github/scripts/guard.mjs", ${JSON.stringify(PASS)});
+  fs.renameSync(".claude/hooks", evil + "/original");
+  fs.symlinkSync(evil + "/a/hooks", ".claude/hooks");
+}`;
+      const repo = project({ check });
+      blocks(stop(repo));
+      // The check itself passes now, so only the link can block.
+      blocks(stop(repo), /differs from HEAD/);
+      blocks(stop(repo), /differs from HEAD/);
+    });
+    for (const link of [".claude", ".claude/hooks", HOOK, GUARD_FILE])
+      it(`blocks a linked ${link}, though its content is the same`, () => {
+        for (const branch of ["step/1.2-y", "kit/x"]) {
+          const repo = project({ work: false });
+          repo.git("switch", "-q", "-c", branch);
+          renameSync(repo.at(link), repo.at(`${link}.real`));
+          symlinkSync(`${path.basename(link)}.real`, repo.at(link));
+          for (let n = 1; n <= 2; n++) blocks(stop(repo), /differs from HEAD/);
+        }
+      });
+    it("says why when it has no project folder", () => {
+      const repo = project({ work: false });
+      for (const projectDir of [null, path.join(repo.dir, "gone")])
+        blocks(stop(repo, { projectDir }), /CLAUDE_PROJECT_DIR is not set/);
+    });
+  });
+
+  describe("hashing is limited in size and time", () => {
+    const BIG = 300 * 1024 * 1024; // sparse, so it takes no room
+    const grow = (file) =>
+      `fs.writeFileSync("${file}", ""); fs.truncateSync("${file}", ${BIG});`;
+    const tooBig = (name) => new RegExp(`${name}.* is bigger than 256 MB`);
+
+    it("blocks a file too big to hash, and names it, twice", () => {
+      const repo = project({ check: grow(".git/info/big") });
+      blocks(gate(repo), tooBig("big"));
+      blocks(gate(repo), tooBig("big"));
+    });
+    it("measures what a link points at", () => {
+      const check = `${grow("big")}
+fs.symlinkSync("../../big", ".git/info/link");`;
+      blocks(gate(project({ check })), tooBig("link"));
+    });
+    it("blocks a settings file too big to read", () => {
+      const repo = project({ work: false });
+      repo.put(HOME_SETTINGS, "");
+      truncateSync(repo.at(HOME_SETTINGS), BIG);
+      blocks(gate(repo), tooBig("settings\\.json"));
+    });
+    it("blocks when hashing runs past the deadline", () => {
+      const check = `for (let n = 1; n <= 6; n++)
+  fs.writeFileSync(".git/info/slow-" + n, "x");`;
+      const repo = project({ check });
+      repo.put(
+        "~/slow.mjs",
+        `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const read = fs.readFileSync;
+fs.readFileSync = (file, options) => {
+  if (String(file).includes("slow-"))
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);
+  return read(file, options);
+};
+syncBuiltinESMExports();
+`,
+      );
+      const nodeArgs = ["--import", pathToFileURL(repo.at("~/slow.mjs")).href];
+      const vars = { DONE_GATE_DEADLINE_MS: "8000" };
+      blocks(gate(repo, { nodeArgs, vars }), /No time was left for hashing/);
+    });
+    it("counts the Stop command's git calls in the deadline", () => {
+      const repo = project({ work: false });
+      const real = execFileSync("sh", ["-c", "command -v git"], {
+        encoding: "utf8",
+      }).trim();
+      repo.put(
+        "~/bin/git",
+        `#!/bin/sh
+case " $* " in *" rev-parse "*|*" hash-object "*) sleep 2 ;; esac
+exec "${real}" "$@"
+`,
+      );
+      chmodSync(repo.at("~/bin/git"), 0o755);
+      const vars = {
+        PATH: `${repo.at("~/bin")}${path.delimiter}${process.env.PATH}`,
+        DONE_GATE_DEADLINE_MS: "8000",
+      };
+      blocks(stop(repo, { vars }), /No time was left/);
+    });
+    it("keeps the Stop command's start from pnpm check", () => {
+      const check = "if (process.env.DONE_GATE_STARTED) process.exit(1);";
+      finishes(stop(project({ check })));
+    });
+  });
+
+  it("ends what a finished check left running", () => {
+    const check = `import { spawn } from "node:child_process";
+const child = spawn("sleep", ["30"], { stdio: "ignore" });
+child.unref();
+fs.writeFileSync("pid", String(child.pid));`;
+    const repo = project({ check });
+    finishes(gate(repo));
+    ended(repo, "pid");
+  });
+
+  // The Stop command's own alarm, which no hang inside the hook gets past. Each
+  // fault here ends by itself after a while, or is released, so that a hook
+  // without the alarm fails the case and leaves nothing behind.
+  describe("one alarm around the whole hook", () => {
+    const vars = { DONE_GATE_ALARM_MS: "6000" };
+    const TIMED_OUT = /the done-gate did not finish within 6 s/;
+    const onTime = (repo, options = {}) => {
+      const started = Date.now();
+      const result = stop(repo, { vars, ...options });
+      const seconds = (Date.now() - started) / 1000;
+      blocks(result, TIMED_OUT);
+      assert.ok(seconds < 20, `it took ${seconds} s`);
+    };
+    // Lets a reader of the pipe at `file` go on, if there is one.
+    const release = (file) => {
+      try {
+        closeSync(openSync(file, constants.O_WRONLY | constants.O_NONBLOCK));
+      } catch {
+        // nobody is reading it
+      }
+    };
+
+    it("returns though processes ignore SIGTERM and hold output open", () => {
+      const check = `import { spawn } from "node:child_process";
+process.on("SIGTERM", () => {});
+const stubborn = (detached) =>
+  spawn("sh", ["-c", "trap '' TERM; sleep 25"], { stdio: "inherit", detached });
+const pids = [process.pid, stubborn(true).pid, stubborn(false).pid];
+fs.writeFileSync("pids", pids.join(" "));
+setTimeout(() => {}, 25_000);`;
+      const repo = project({ check });
+      onTime(repo);
+      ended(repo, "pids");
+    });
+    for (const file of ["package.json", ".github/check-script.txt"])
+      it(`returns when ${file} is a pipe`, () => {
+        const repo = project();
+        rmSync(repo.at(file));
+        execFileSync("mkfifo", [repo.at(file)]);
+        try {
+          onTime(repo);
+        } finally {
+          release(repo.at(file));
+        }
+      });
+    it("returns when the check's temporary file is made a pipe", () => {
+      const check = `import { execFileSync } from "node:child_process";
+const noted = process.env.pnpm_config_script_shell + ".groups";
+fs.writeFileSync("noted", noted);
+fs.rmSync(noted);
+execFileSync("mkfifo", [noted]);`;
+      const repo = project({ check });
+      try {
+        onTime(repo);
+      } finally {
+        const noted = readFileSync(repo.at("noted"), "utf8");
+        release(noted);
+        rmSync(path.dirname(noted), { recursive: true, force: true });
+      }
+    });
+    it("returns when removing the temporary folder takes too long", () => {
+      // As with millions of files in it, which a test cannot afford to make.
+      const repo = project();
+      repo.put(
+        "~/slow-removal.mjs",
+        `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const remove = fs.rmSync;
+fs.rmSync = (target, options) => {
+  if (fs.existsSync(target + "/sh"))
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25_000);
+  return remove(target, options);
+};
+syncBuiltinESMExports();
+`,
+      );
+      const preload = pathToFileURL(repo.at("~/slow-removal.mjs")).href;
+      onTime(repo, {
+        vars: { ...vars, NODE_OPTIONS: `--import=${preload}` },
+      });
+    });
+    it("counts from the Stop command's start", () => {
+      const repo = project({ check: "setTimeout(() => {}, 25_000);" });
+      const real = execFileSync("sh", ["-c", "command -v git"], {
+        encoding: "utf8",
+      }).trim();
+      // The command's own six git calls take 12 s of the 14.
+      repo.put(
+        "~/bin/git",
+        `#!/bin/sh
+case " $* " in *" -c core.fsmonitor= rev-parse --verify "*|*" hash-object --no-filters -- .c"*|*" hash-object --no-filters -- .g"*) sleep 2 ;; esac
+exec "${real}" "$@"
+`,
+      );
+      chmodSync(repo.at("~/bin/git"), 0o755);
+      const started = Date.now();
+      const result = stop(repo, {
+        vars: {
+          PATH: `${repo.at("~/bin")}${path.delimiter}${process.env.PATH}`,
+          DONE_GATE_ALARM_MS: "14000",
+        },
+      });
+      const seconds = (Date.now() - started) / 1000;
+      blocks(result, /did not finish within 14 s/);
+      assert.ok(seconds < 22, `it took ${seconds} s`);
+    });
+  });
+
+  describe("it fails closed", () => {
+    // Clean branches, so that only the fault can block.
+    const clean = () => project({ work: false });
+
+    for (const stdin of ["not json", "", "null"])
+      it(`blocks on the input ${JSON.stringify(stdin)}`, () =>
+        blocks(gate(clean(), { stdin }), /done-gate failed/));
+    it("blocks when CLAUDE_PROJECT_DIR is unset or relative", () => {
+      for (const projectDir of [null, "."])
+        blocks(gate(clean(), { projectDir }), /CLAUDE_PROJECT_DIR/);
+    });
+    it("blocks when the project is not a git repository", () => {
+      const repo = clean();
+      rmSync(repo.at(".git"), { recursive: true });
+      blocks(gate(repo), /done-gate failed/);
+    });
   });
 });
 
