@@ -63,13 +63,21 @@ Permissions say what Claude Code may do; hooks enforce the rules that must never
 {
   "permissions": {
     "deny": [
-      "Read(./.env)",
-      "Read(./.env.local)",
-      "Read(./.env.*.local)",
-      "Edit(./.env)",
-      "Edit(./.env.local)",
-      "Edit(./.env.*.local)",
+      "Read(**/.env)",
+      "Read(**/.env.*local*)",
+      "Read(**/.env.development*)",
+      "Read(**/.env.production*)",
+      "Read(**/.env.test*)",
+      "Read(**/.vercel/**)",
+      "Edit(**/.env)",
+      "Edit(**/.env.*local*)",
+      "Edit(**/.env.development*)",
+      "Edit(**/.env.production*)",
+      "Edit(**/.env.test*)",
+      "Edit(**/.vercel/**)",
       "Bash(cat .env*)",
+      "Bash(git diff *--output*)",
+      "Bash(git log *--output*)",
       "Bash(git push --force *)",
       "Bash(git push -f *)",
       "Bash(rm -rf *)",
@@ -92,8 +100,9 @@ Permissions say what Claude Code may do; hooks enforce the rules that must never
     ],
     "allow": [
       "Bash(pnpm check)",
-      "Bash(pnpm test *)",
-      "Bash(pnpm lint *)",
+      "Bash(pnpm test:unit)",
+      "Bash(pnpm test:integration)",
+      "Bash(pnpm lint)",
       "Bash(pnpm typecheck)",
       "Bash(git status)",
       "Bash(git diff *)",
@@ -101,6 +110,43 @@ Permissions say what Claude Code may do; hooks enforce the rules that must never
       "Bash(gh issue view *)",
       "Bash(gh pr view *)"
     ]
+  },
+  "sandbox": {
+    "enabled": true,
+    "failIfUnavailable": true,
+    "allowUnsandboxedCommands": false,
+    "autoAllowBashIfSandboxed": false,
+    "excludedCommands": ["git"],
+    "filesystem": {
+      "denyWrite": [
+        ".claude/",
+        ".github/",
+        "docs/adr/",
+        "tests/security/",
+        ".git/config",
+        ".git/hooks/",
+        ".git/info/",
+        "CLAUDE.md",
+        ".mcp.json",
+        "pnpm-workspace.yaml",
+        ".npmrc",
+        ".pnpmfile.cjs",
+        ".pnpmfile.mjs",
+        "**/.gitignore",
+        "**/eslint.config.*",
+        "**/.eslintrc*",
+        "**/tsconfig*.json",
+        "**/.prettierrc*",
+        "**/prettier.config.*",
+        "**/package.yaml",
+        "vitest.*",
+        "vite.config.*",
+        "playwright.config.*",
+        ".prettierignore",
+        "knip.*",
+        ".knip.*"
+      ]
+    }
   },
   "hooks": {
     "PreToolUse": [
@@ -129,7 +175,7 @@ Permissions say what Claude Code may do; hooks enforce the rules that must never
 }
 ```
 
-Deny rules beat allow rules, and a `Read` deny stops Claude's file tools but not every shell command, which is why the hook below also blocks secrets files. Hooks run through Git Bash on Windows, which the Git installer provides.
+Deny rules beat allow rules, and a `Read` deny stops Claude's file tools but not every shell command, which is why the hook below also blocks secrets files. The `sandbox` block puts every Bash command, and every program it starts, in the OS sandbox: it cannot write the kit, git's config, hooks and info folder, the red team's tests or the ADRs, and the `Read` deny rules also keep it from reading a secrets file. It applies on every branch, so shell tools that write those paths run in your own terminal; the file tools are not sandboxed, so `kit/` and `redteam/` work still goes through them. `git` is excluded because it must write `.git/` and check out files under denied folders; it runs unsandboxed behind permission prompts, which is why `git diff` and `git log` with `--output` are denied. Hooks run through Git Bash on Windows, which the Git installer provides.
 
 **`.claude/hooks/protect-paths.mjs`** blocks edits by branch. It judges the path as written and the file the edit would really change, with every symlink followed, and reads the branch from the project, not from the shell's folder; a detached HEAD gets the feature-branch rules. On every branch it blocks an edit that names no file, anything outside the project, anything in `.git/`, secrets files, `.claude/settings.local.json`, a root `binding.gyp`, and paths that are not absolute or hold a `..` part or a backslash (Windows may use backslashes). Feature branches also cannot touch `tests/security/`, `.github/`, `docs/adr/`, applied migrations, a `.claude/` folder, `CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json` or pnpm's settings files at any depth, or the configs that decide what the checks cover. `redteam/` branches can write only security tests and gate reports; `kit/` branches may change the kit and those configs, but nothing under `src/` or `tests/`. Its path lists are copies of the CI guard's, so change both; the guard's rules about `package.json` run only in CI, because the hook sees paths, not diffs.
 

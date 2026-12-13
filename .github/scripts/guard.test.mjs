@@ -2105,3 +2105,105 @@ esac
     fails(scan(scanned(0), { repo: { dir } }), unproven);
   });
 });
+
+// Gate fix E: the sandbox keys and rules of .claude/settings.json. Only the demo
+// in docs/specs/0-gate-fixes.md shows that they work, and CI cannot run it; this
+// case fails when one of them is removed or changed.
+describe("gate fix E: sandbox settings", () => {
+  const { sandbox, permissions } = JSON.parse(
+    repoFile(".claude/settings.json"),
+  );
+  const has = (list, entries, name) => {
+    for (const entry of entries)
+      assert.ok(list.includes(entry), `${name} lacks ${entry}`);
+  };
+
+  it("turns the sandbox on for every Bash command", () => {
+    assert.equal(sandbox.enabled, true);
+    assert.equal(sandbox.failIfUnavailable, true);
+    assert.equal(sandbox.allowUnsandboxedCommands, false);
+    assert.equal(sandbox.autoAllowBashIfSandboxed, false);
+    assert.deepEqual(sandbox.excludedCommands, ["git"]);
+  });
+
+  it("denies shell writes to the kit, git's internals, the red team's tests and the ADRs", () =>
+    has(
+      sandbox.filesystem.denyWrite,
+      [
+        ".claude/",
+        ".github/",
+        "docs/adr/",
+        "tests/security/",
+        ".git/config",
+        ".git/hooks/",
+        ".git/info/",
+        "CLAUDE.md",
+        ".mcp.json",
+        "pnpm-workspace.yaml",
+        ".npmrc",
+        ".pnpmfile.cjs",
+        ".pnpmfile.mjs",
+      ],
+      "denyWrite",
+    ));
+
+  it("denies shell writes to the files that decide what the checks cover", () =>
+    has(
+      sandbox.filesystem.denyWrite,
+      [
+        "**/.gitignore",
+        "**/eslint.config.*",
+        "**/.eslintrc*",
+        "**/tsconfig*.json",
+        "**/.prettierrc*",
+        "**/prettier.config.*",
+        "**/package.yaml",
+        "vitest.*",
+        "vite.config.*",
+        "playwright.config.*",
+        ".prettierignore",
+        "knip.*",
+        ".knip.*",
+      ],
+      "denyWrite",
+    ));
+
+  it("denies Read and Edit on every secrets file Next.js loads", () => {
+    const files = [
+      "**/.env",
+      "**/.env.*local*",
+      "**/.env.development*",
+      "**/.env.production*",
+      "**/.env.test*",
+      "**/.vercel/**",
+    ];
+    has(
+      permissions.deny,
+      ["Read", "Edit"].flatMap((tool) => files.map((f) => `${tool}(${f})`)),
+      "deny",
+    );
+    // .env.example holds no secret and must stay readable.
+    assert.ok(!permissions.deny.some((rule) => rule.includes(".env.example")));
+  });
+
+  it("denies the two auto-allowed git commands that write a file", () =>
+    has(
+      permissions.deny,
+      ["Bash(git diff *--output*)", "Bash(git log *--output*)"],
+      "deny",
+    ));
+
+  it("allows only the lint and test commands that take no flags", () => {
+    has(
+      permissions.allow,
+      [
+        "Bash(pnpm lint)",
+        "Bash(pnpm test:unit)",
+        "Bash(pnpm test:integration)",
+      ],
+      "allow",
+    );
+    for (const rule of ["Bash(pnpm lint *)", "Bash(pnpm test *)"])
+      assert.ok(!permissions.allow.includes(rule), `allow still has ${rule}`);
+  });
+});
