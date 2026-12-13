@@ -2122,8 +2122,13 @@ describe("gate fix E: sandbox settings", () => {
     assert.equal(sandbox.enabled, true);
     assert.equal(sandbox.failIfUnavailable, true);
     assert.equal(sandbox.allowUnsandboxedCommands, false);
-    assert.equal(sandbox.autoAllowBashIfSandboxed, false);
-    assert.deepEqual(sandbox.excludedCommands, ["git"]);
+    assert.equal(sandbox.autoAllowBashIfSandboxed, true);
+    assert.deepEqual(sandbox.excludedCommands, [
+      "git *",
+      "gh pr *",
+      "gh run *",
+      "gh issue *",
+    ]);
   });
 
   it("denies shell writes to the kit, git's internals, the red team's tests and the ADRs", () =>

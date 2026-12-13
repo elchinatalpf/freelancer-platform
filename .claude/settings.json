@@ -53,8 +53,8 @@
     "enabled": true,
     "failIfUnavailable": true,
     "allowUnsandboxedCommands": false,
-    "autoAllowBashIfSandboxed": false,
-    "excludedCommands": ["git"],
+    "autoAllowBashIfSandboxed": true,
+    "excludedCommands": ["git *", "gh pr *", "gh run *", "gh issue *"],
     "filesystem": {
       "denyWrite": [
         ".claude/",

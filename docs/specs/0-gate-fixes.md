@@ -97,6 +97,14 @@ Docs, checked 2026-12-07, summary-derived unless quoted: [sandboxing](https://co
 - At 2.1.197: the Write deny check needs v2.1.228+, so protect-paths stays the control for writes to `.env`. A hook timeout blocks only with `onFailure: "block"` (v2.1.295+). Whether 2.1.197 knows each sandbox key is unverified, and an unknown key could invalidate the whole file, hooks included. E waits for the upgrade in decision 8; A to D do not.
 - The demo can verify everything else here; CI can verify none of it. A new guard.test.mjs case only checks that the keys and rules above are present.
 
+Changed during the build (2026-12-13):
+- `excludedCommands: ["git"]` matches only a bare `git`; the docs say a pattern needs a trailing `" *"` to match arguments, so every git command stayed sandboxed. It is now `"git *"`. A command written as `cd ... && git ...` or `git -C ...` does not match, so git and gh run as plain commands.
+- `autoAllowBashIfSandboxed` is `true`, not `false`. Ask and deny rules still apply under auto-allow, per the sandbox reference.
+- gh is excluded, narrowly: `"gh pr *"`, `"gh run *"` and `"gh issue *"`, because TLS fails inside the sandbox on macOS (sandboxing troubleshooting page). `gh api` and `gh extension` stay sandboxed.
+- The two done-gate tests that need `ps` stay as they are. They are a recorded limit: they fail inside the sandbox; CI and Javier's Terminal run them.
+- Facts found while building: sandboxed git cannot write `.git/config` or `.git/worktrees`, and `pnpm install` outside the project folder fails. Worktree proofs and installs therefore run in Javier's Terminal.
+- Demo changes: step 1 adds `/sandbox` (Config tab, "Writes denied" row). Step 2 adds a root-level `.gitignore` write and a write to a not-yet-existing `.mcp.json`. Step 10 becomes "`pnpm lint --output-file .github/x` fails with Operation not permitted".
+
 ## Acceptance tests
 For each group X: `git worktree add -b rt-check/X ../fp-rt-X redteam/phase-0`; `git -C ../fp-rt-X rebase kit/0-gate-X-<slug>`; `(cd ../fp-rt-X && pnpm install --frozen-lockfile && pnpm exec vitest run --project integration tests/security/phase-0/)`; then `git worktree remove ../fp-rt-X` and `git branch -D rt-check/X`. Never push rt-check/*. Baseline on `redteam/phase-0` (macOS): 32 failed, 16 passed, 1 skipped.
 1. Given A, when the worktree run finishes on macOS, then the 12 guard findings pass and the totals are 20 failed, 28 passed, 1 skipped.

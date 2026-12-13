@@ -115,8 +115,8 @@ Permissions say what Claude Code may do; hooks enforce the rules that must never
     "enabled": true,
     "failIfUnavailable": true,
     "allowUnsandboxedCommands": false,
-    "autoAllowBashIfSandboxed": false,
-    "excludedCommands": ["git"],
+    "autoAllowBashIfSandboxed": true,
+    "excludedCommands": ["git *", "gh pr *", "gh run *", "gh issue *"],
     "filesystem": {
       "denyWrite": [
         ".claude/",
@@ -175,7 +175,7 @@ Permissions say what Claude Code may do; hooks enforce the rules that must never
 }
 ```
 
-Deny rules beat allow rules, and a `Read` deny stops Claude's file tools but not every shell command, which is why the hook below also blocks secrets files. The `sandbox` block puts every Bash command, and every program it starts, in the OS sandbox: it cannot write the kit, git's config, hooks and info folder, the red team's tests or the ADRs, and the `Read` deny rules also keep it from reading a secrets file. It applies on every branch, so shell tools that write those paths run in your own terminal; the file tools are not sandboxed, so `kit/` and `redteam/` work still goes through them. `git` is excluded because it must write `.git/` and check out files under denied folders; it runs unsandboxed behind permission prompts, which is why `git diff` and `git log` with `--output` are denied. Hooks run through Git Bash on Windows, which the Git installer provides.
+Deny rules beat allow rules, and a `Read` deny stops Claude's file tools but not every shell command, which is why the hook below also blocks secrets files. The `sandbox` block puts every Bash command, and every program it starts, in the OS sandbox: it cannot write the kit, git's config, hooks and info folder, the red team's tests or the ADRs, and the `Read` deny rules also keep it from reading a secrets file. It applies on every branch, so shell tools that write those paths run in your own terminal; the file tools are not sandboxed, so `kit/` and `redteam/` work still goes through them. `git` is excluded because it must write `.git/` and check out files under denied folders; it runs unsandboxed behind permission prompts, which is why `git diff` and `git log` with `--output` are denied. An `excludedCommands` pattern matches only the bare command unless it ends in `" *"`, so the entries are `git *` and the narrow `gh pr *`, `gh run *` and `gh issue *`; a command written as `cd ... && git ...` or `git -C ...` does not match and stays sandboxed, so run git and gh as plain commands. Hooks run through Git Bash on Windows, which the Git installer provides.
 
 **`.claude/hooks/protect-paths.mjs`** blocks edits by branch. It judges the path as written and the file the edit would really change, with every symlink followed, and reads the branch from the project, not from the shell's folder; a detached HEAD gets the feature-branch rules. On every branch it blocks an edit that names no file, anything outside the project, anything in `.git/`, secrets files, `.claude/settings.local.json`, a root `binding.gyp`, and paths that are not absolute or hold a `..` part or a backslash (Windows may use backslashes). Feature branches also cannot touch `tests/security/`, `.github/`, `docs/adr/`, applied migrations, a `.claude/` folder, `CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json` or pnpm's settings files at any depth, or the configs that decide what the checks cover. `redteam/` branches can write only security tests and gate reports; `kit/` branches may change the kit and those configs, but nothing under `src/` or `tests/`. Its path lists are copies of the CI guard's, so change both; the guard's rules about `package.json` run only in CI, because the hook sees paths, not diffs.
 
