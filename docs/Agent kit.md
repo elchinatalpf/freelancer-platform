@@ -34,6 +34,7 @@ tests/security/      red-team tests; protected
   Route Handler errors are RFC 9457 problem+json.
 - No raw HTML, script or embed blocks. Rich text renders on the server.
 - Never read or print .env files. Add a dependency only if the spec names it.
+- gh text goes through --body-file with a literal path.
 - Branches: step/<id>-<slug> for features, redteam/phase-<n> for red-team tests,
   kit/<slug> for .github/, docs/adr/ and, at any depth, .claude/, CLAUDE.md,
   CLAUDE.local.md, .mcp.json and pnpm settings (pnpm-workspace.yaml, .npmrc,
@@ -63,17 +64,9 @@ Permissions say what Claude Code may do; hooks enforce the rules that must never
 {
   "permissions": {
     "deny": [
-      "Read(**/.env)",
-      "Read(**/.env.*local*)",
-      "Read(**/.env.development*)",
-      "Read(**/.env.production*)",
-      "Read(**/.env.test*)",
+      "Read(**/.env*)",
       "Read(**/.vercel/**)",
-      "Edit(**/.env)",
-      "Edit(**/.env.*local*)",
-      "Edit(**/.env.development*)",
-      "Edit(**/.env.production*)",
-      "Edit(**/.env.test*)",
+      "Edit(**/.env*)",
       "Edit(**/.vercel/**)",
       "Bash(cat .env*)",
       "Bash(git diff *--output*)",
@@ -116,7 +109,17 @@ Permissions say what Claude Code may do; hooks enforce the rules that must never
     "failIfUnavailable": true,
     "allowUnsandboxedCommands": false,
     "autoAllowBashIfSandboxed": true,
-    "excludedCommands": ["git *", "gh pr *", "gh run *", "gh issue *"],
+    "excludedCommands": [
+      "git switch *",
+      "git pull *",
+      "git rebase *",
+      "git push *",
+      "git fetch *",
+      "git branch *",
+      "gh pr *",
+      "gh run *",
+      "gh issue *"
+    ],
     "filesystem": {
       "denyWrite": [
         ".claude/",
@@ -127,6 +130,7 @@ Permissions say what Claude Code may do; hooks enforce the rules that must never
         ".git/hooks/",
         ".git/info/",
         "CLAUDE.md",
+        "CLAUDE.local.md",
         ".mcp.json",
         "pnpm-workspace.yaml",
         ".npmrc",
@@ -145,7 +149,8 @@ Permissions say what Claude Code may do; hooks enforce the rules that must never
         ".prettierignore",
         "knip.*",
         ".knip.*"
-      ]
+      ],
+      "allowRead": [".env.example"]
     }
   },
   "hooks": {
@@ -175,7 +180,7 @@ Permissions say what Claude Code may do; hooks enforce the rules that must never
 }
 ```
 
-Deny rules beat allow rules, and a `Read` deny stops Claude's file tools but not every shell command, which is why the hook below also blocks secrets files. The `sandbox` block puts every Bash command, and every program it starts, in the OS sandbox: it cannot write the kit, git's config, hooks and info folder, the red team's tests or the ADRs, and the `Read` deny rules also keep it from reading a secrets file. It applies on every branch, so shell tools that write those paths run in your own terminal; the file tools are not sandboxed, so `kit/` and `redteam/` work still goes through them. `git` is excluded because it must write `.git/` and check out files under denied folders; it runs unsandboxed behind permission prompts, which is why `git diff` and `git log` with `--output` are denied. An `excludedCommands` pattern matches only the bare command unless it ends in `" *"`, so the entries are `git *` and the narrow `gh pr *`, `gh run *` and `gh issue *`; a command written as `cd ... && git ...` or `git -C ...` does not match and stays sandboxed, so run git and gh as plain commands. Hooks run through Git Bash on Windows, which the Git installer provides.
+Deny rules beat allow rules, and a `Read` deny stops Claude's file tools but not every shell command, which is why the hook below also blocks secrets files. The `sandbox` block puts every Bash command, and every program it starts, in the OS sandbox: it cannot write the kit, git's config, hooks and info folder, the red team's tests or the ADRs, and the `Read` deny rules also keep it from reading a secrets file. It applies on every branch, so shell tools that write those paths run in your own terminal; the file tools are not sandboxed, so `kit/` and `redteam/` work still goes through them. Only a few commands are excluded from the sandbox. `git switch`, `git pull`, `git rebase`, `git push`, `git fetch` and `git branch` must write `.git/` or check out files under denied folders, and `gh pr`, `gh run` and `gh issue` fail TLS inside the sandbox on macOS. An excluded command runs unsandboxed and follows the normal permission flow: it prompts unless an allow rule covers it, and the ask rules for `git push`, `git rebase` and `gh pr merge` still apply. Every other git command, among them `git add`, `git commit`, `git diff`, `git log`, `git show`, `git grep` and `git config`, stays sandboxed, where the `Read` deny rules and `denyWrite` apply; not every git command prompts. This is why the list is narrow: a read-only excluded command skips approval and runs unsandboxed, so `git diff --no-index` or `git grep --no-index` could print a secrets file. The two `--output` deny rules stay as a second layer for the sandboxed `git diff` and `git log`. `Read(**/.env*)` matches every file whose name starts with `.env`, `.env.example` included; read that one with `git show HEAD:.env.example`; `sandbox.filesystem.allowRead` lists just `.env.example`, so sandboxed git and tools can read the tracked file while the Read tool stays denied. Known limit: a local `.vercel/` from `vercel link` or `vercel pull` makes `pnpm lint` and `pnpm format:check` fail inside the sandbox until the post-gate kit PR ignores `.vercel` in ESLint and Prettier. Claude Code 2.1.345 and later also asks about or blocks a command that names a path under a `Read` or `Edit` deny rule (sandbox reference, "Commands auto-allow can still ask about"). That is a second layer: it does not see a command that names no path, such as `git grep --no-index -n -e <text>`, and the narrow `excludedCommands` list is what stops that one. An `excludedCommands` pattern matches only the bare command unless it ends in `" *"`. A command written as `cd ... && git ...` or `git -C ...` can stay sandboxed, though not always, so run git and gh as plain commands. Known limit: a `gh` call whose arguments hold a backtick or a `$VAR` stays sandboxed and fails TLS, so pass gh text only with `--body-file` and a literal path, never inline. Hooks run through Git Bash on Windows, which the Git installer provides.
 
 **`.claude/hooks/protect-paths.mjs`** blocks edits by branch. It judges the path as written and the file the edit would really change, with every symlink followed, and reads the branch from the project, not from the shell's folder; a detached HEAD gets the feature-branch rules. On every branch it blocks an edit that names no file, anything outside the project, anything in `.git/`, secrets files, `.claude/settings.local.json`, a root `binding.gyp`, and paths that are not absolute or hold a `..` part or a backslash (Windows may use backslashes). Feature branches also cannot touch `tests/security/`, `.github/`, `docs/adr/`, applied migrations, a `.claude/` folder, `CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json` or pnpm's settings files at any depth, or the configs that decide what the checks cover. `redteam/` branches can write only security tests and gate reports; `kit/` branches may change the kit and those configs, but nothing under `src/` or `tests/`. Its path lists are copies of the CI guard's, so change both; the guard's rules about `package.json` run only in CI, because the hook sees paths, not diffs.
 
