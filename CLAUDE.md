@@ -25,6 +25,7 @@ tests/security/      red-team tests; protected
   Route Handler errors are RFC 9457 problem+json.
 - No raw HTML, script or embed blocks. Rich text renders on the server.
 - Never read or print .env files. Add a dependency only if the spec names it.
+- gh text goes through --body-file with a literal path.
 - Branches: step/<id>-<slug> for features, redteam/phase-<n> for red-team tests,
   kit/<slug> for .github/, docs/adr/ and, at any depth, .claude/, CLAUDE.md,
   CLAUDE.local.md, .mcp.json and pnpm settings (pnpm-workspace.yaml, .npmrc,

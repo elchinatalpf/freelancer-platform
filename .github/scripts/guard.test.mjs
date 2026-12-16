@@ -2105,3 +2105,135 @@ esac
     fails(scan(scanned(0), { repo: { dir } }), unproven);
   });
 });
+
+// Gate fix E: the sandbox keys and rules of .claude/settings.json. Only the demo
+// in docs/specs/0-gate-fixes.md shows that they work, and CI cannot run it; this
+// case fails when one of them is removed or changed.
+describe("gate fix E: sandbox settings", () => {
+  const { sandbox, permissions } = JSON.parse(
+    repoFile(".claude/settings.json"),
+  );
+  const has = (list, entries, name) => {
+    for (const entry of entries)
+      assert.ok(list.includes(entry), `${name} lacks ${entry}`);
+  };
+
+  it("turns the sandbox on for every Bash command", () => {
+    assert.equal(sandbox.enabled, true);
+    assert.equal(sandbox.failIfUnavailable, true);
+    assert.equal(sandbox.allowUnsandboxedCommands, false);
+    assert.equal(sandbox.autoAllowBashIfSandboxed, true);
+    // Only the git commands that must write .git/ or check out files under denied
+    // folders, and the gh commands that fail TLS inside the sandbox. A read-only
+    // excluded command skips approval and runs unsandboxed, so `git diff
+    // --no-index` and `git grep --no-index` would read a secrets file; every
+    // other git command stays sandboxed, where the Read deny rules apply.
+    assert.deepEqual(sandbox.excludedCommands, [
+      "git switch *",
+      "git pull *",
+      "git rebase *",
+      "git push *",
+      "git fetch *",
+      "git branch *",
+      "gh pr *",
+      "gh run *",
+      "gh issue *",
+    ]);
+  });
+
+  it("denies shell writes to the kit, git's internals, the red team's tests and the ADRs", () =>
+    has(
+      sandbox.filesystem.denyWrite,
+      [
+        ".claude/",
+        ".github/",
+        "docs/adr/",
+        "tests/security/",
+        ".git/config",
+        ".git/hooks/",
+        ".git/info/",
+        "CLAUDE.md",
+        "CLAUDE.local.md",
+        ".mcp.json",
+        "pnpm-workspace.yaml",
+        ".npmrc",
+        ".pnpmfile.cjs",
+        ".pnpmfile.mjs",
+      ],
+      "denyWrite",
+    ));
+
+  it("denies shell writes to the files that decide what the checks cover", () =>
+    has(
+      sandbox.filesystem.denyWrite,
+      [
+        "**/.gitignore",
+        "**/eslint.config.*",
+        "**/.eslintrc*",
+        "**/tsconfig*.json",
+        "**/.prettierrc*",
+        "**/prettier.config.*",
+        "**/package.yaml",
+        "vitest.*",
+        "vite.config.*",
+        "playwright.config.*",
+        ".prettierignore",
+        "knip.*",
+        ".knip.*",
+      ],
+      "denyWrite",
+    ));
+
+  it("denies Read and Edit on every .env file and on .vercel", () => {
+    const files = ["**/.env*", "**/.vercel/**"];
+    has(
+      permissions.deny,
+      ["Read", "Edit"].flatMap((tool) => files.map((f) => `${tool}(${f})`)),
+      "deny",
+    );
+    // No narrower .env rule is left over: `**/.env*` replaced them (decision of
+    // 2026-12-14), so a name such as .env.bak or .env.staging is covered too.
+    const narrower = permissions.deny.filter(
+      (rule) => /^(Read|Edit)\(/.test(rule) && /\.env\./.test(rule),
+    );
+    assert.deepEqual(narrower, [], "a narrower .env rule is still there");
+    // `**/.env*` matches any file whose name starts with .env, so .env.example is
+    // denied too, on purpose. Read it with `git show HEAD:.env.example`.
+    const envName = /(^|\/)\.env[^/]*$/;
+    for (const name of [
+      ".env",
+      ".env.example",
+      ".env.demo.local",
+      ".env.development.demo",
+      "src/.env",
+      ".env.bak",
+      ".env.staging",
+    ])
+      assert.ok(envName.test(name), `**/.env* misses ${name}`);
+    assert.ok(permissions.deny.includes("Read(**/.env*)"));
+    // The Read tool is denied, but sandboxed git and tools may read the tracked
+    // example file (B6): exactly this one entry, nothing wider.
+    assert.deepEqual(sandbox.filesystem.allowRead, [".env.example"]);
+  });
+
+  it("denies the two auto-allowed git commands that write a file", () =>
+    has(
+      permissions.deny,
+      ["Bash(git diff *--output*)", "Bash(git log *--output*)"],
+      "deny",
+    ));
+
+  it("allows only the lint and test commands that take no flags", () => {
+    has(
+      permissions.allow,
+      [
+        "Bash(pnpm lint)",
+        "Bash(pnpm test:unit)",
+        "Bash(pnpm test:integration)",
+      ],
+      "allow",
+    );
+    for (const rule of ["Bash(pnpm lint *)", "Bash(pnpm test *)"])
+      assert.ok(!permissions.allow.includes(rule), `allow still has ${rule}`);
+  });
+});

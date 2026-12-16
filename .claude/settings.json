@@ -1,13 +1,13 @@
 {
   "permissions": {
     "deny": [
-      "Read(./.env)",
-      "Read(./.env.local)",
-      "Read(./.env.*.local)",
-      "Edit(./.env)",
-      "Edit(./.env.local)",
-      "Edit(./.env.*.local)",
+      "Read(**/.env*)",
+      "Read(**/.vercel/**)",
+      "Edit(**/.env*)",
+      "Edit(**/.vercel/**)",
       "Bash(cat .env*)",
+      "Bash(git diff *--output*)",
+      "Bash(git log *--output*)",
       "Bash(git push --force *)",
       "Bash(git push -f *)",
       "Bash(rm -rf *)",
@@ -30,8 +30,9 @@
     ],
     "allow": [
       "Bash(pnpm check)",
-      "Bash(pnpm test *)",
-      "Bash(pnpm lint *)",
+      "Bash(pnpm test:unit)",
+      "Bash(pnpm test:integration)",
+      "Bash(pnpm lint)",
       "Bash(pnpm typecheck)",
       "Bash(git status)",
       "Bash(git diff *)",
@@ -39,6 +40,55 @@
       "Bash(gh issue view *)",
       "Bash(gh pr view *)"
     ]
+  },
+  "sandbox": {
+    "enabled": true,
+    "failIfUnavailable": true,
+    "allowUnsandboxedCommands": false,
+    "autoAllowBashIfSandboxed": true,
+    "excludedCommands": [
+      "git switch *",
+      "git pull *",
+      "git rebase *",
+      "git push *",
+      "git fetch *",
+      "git branch *",
+      "gh pr *",
+      "gh run *",
+      "gh issue *"
+    ],
+    "filesystem": {
+      "denyWrite": [
+        ".claude/",
+        ".github/",
+        "docs/adr/",
+        "tests/security/",
+        ".git/config",
+        ".git/hooks/",
+        ".git/info/",
+        "CLAUDE.md",
+        "CLAUDE.local.md",
+        ".mcp.json",
+        "pnpm-workspace.yaml",
+        ".npmrc",
+        ".pnpmfile.cjs",
+        ".pnpmfile.mjs",
+        "**/.gitignore",
+        "**/eslint.config.*",
+        "**/.eslintrc*",
+        "**/tsconfig*.json",
+        "**/.prettierrc*",
+        "**/prettier.config.*",
+        "**/package.yaml",
+        "vitest.*",
+        "vite.config.*",
+        "playwright.config.*",
+        ".prettierignore",
+        "knip.*",
+        ".knip.*"
+      ],
+      "allowRead": [".env.example"]
+    }
   },
   "hooks": {
     "PreToolUse": [
