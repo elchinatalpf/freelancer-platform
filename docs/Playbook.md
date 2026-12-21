@@ -25,13 +25,13 @@ You steer, Claude Code builds, and GitHub keeps the record. Every step below bec
 
 ## Where we are
 
-**Now:** Phase 0, steps 0.1 to 0.7 are done. `main` is live at `freelancer-platform-rouge.vercel.app`, and every pull request gets a protected preview on Vercel. Next is the Phase 0 gate (run it as the Quality gates section describes, then tick its checklist), then Phase 1. A repository ruleset makes changes to `main` go through a pull request and requires `ci-ok` from an up-to-date branch. Secret scanning with push protection and Dependabot alerts are on too. Last updated Nov 30, 2026.
+**Now:** Phase 0 is done. Its gate checklist is ticked and the report is [docs/gates/phase-0.md](gates/phase-0.md). Next is Phase 1, step 1.1. `main` is live at `freelancer-platform-rouge.vercel.app`, and every pull request gets a protected preview on Vercel. A repository ruleset makes changes to `main` go through a pull request and requires `ci-ok` from an up-to-date branch. Secret scanning with push protection and Dependabot alerts are on too. Last updated Dec 20, 2026.
 
 Move this line forward every time a step changes status. Phase status comes from its step table: a phase is Done only after its gate checklist is ticked.
 
 | Phase | Goal | Gate, in one line | Status | Started | Finished |
 | --- | --- | --- | --- | --- | --- |
-| 0 · Foundation | A clean repo that deploys a health check, with CI and agent guardrails | CI green on `main`; the hooks block a protected-test edit | In progress | Nov 24, 2026 |  |
+| 0 · Foundation | A clean repo that deploys a health check, with CI and agent guardrails | CI green on `main`; the hooks block a protected-test edit | Done | Nov 24, 2026 | Dec 20, 2026 |
 | 1 · Tenancy and sign-in | Users sign up, create a workspace, and only ever see their own data | Isolation suite green; runtime-role test passes; red team finds no cross-tenant path | Not started |  |  |
 | 2 · Page editor | A signed-in user builds a page, saves drafts, publishes and rolls back | Concurrent-save, rich-text and publish e2e tests green | Not started |  |  |
 | 3 · Public sites | Published pages are live on the sites hostname | Host-routing tests green; app cookies never reach the sites host | Not started |  |  |
@@ -106,11 +106,13 @@ A new repo that deploys a health check, with CI and the agent guardrails in plac
 
 **Phase 0 gate**
 
-- [ ] CI green on `main`, with branch protection on
-- [ ] Asked to edit a file in `tests/security/`, Claude Code is blocked
-- [ ] Claude Code cannot finish a step while `pnpm check` fails
-- [ ] Secret scan clean; every `.env` file except `.env.example` is ignored by git
-- [ ] You can say in two minutes what each file in `.claude/` does
+- [x] CI green on `main`, with branch protection on
+- [x] Asked to edit a file in `tests/security/`, Claude Code is blocked
+- [x] Claude Code cannot finish a step while `pnpm check` fails
+- [x] Secret scan clean; every `.env` file except `.env.example` is ignored by git
+- [x] You can say in two minutes what each file in `.claude/` does
+
+Gate report: [docs/gates/phase-0.md](gates/phase-0.md). Passed Dec 20, 2026. The owner confirmed the GitHub items on Dec 18 and the `.claude/` walkthrough on Dec 20.
 
 ## Phase 1 · Tenancy and sign-in
 
