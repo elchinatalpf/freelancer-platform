@@ -1,7 +1,8 @@
 # ADR 5 · Query layer
 
 Status: Accepted · December 24, 2026 (owner decision: Drizzle over TCP `pg`).
-If the CI test in step 1.1, Part B fails, this ADR goes back to Proposed.
+If the CI tests in step 1.1, Part B fail with `set_config(..., true)`, this ADR
+goes back to Proposed. The first run there uses `false` and must fail.
 
 ## Context
 Row-level security depends on tenant context that is local to one transaction:
