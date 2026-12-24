@@ -42,9 +42,13 @@ server-only 0.0.1):
 - The four packages installed under our supply-chain settings with no build
   scripts. `pnpm audit` was clean and `pnpm check` passed.
 
-Not tested: Neon, until step 1.2. That step also chooses Neon's direct or pooled
-connection string, because Neon's page on connection methods (Sources) warns
-against client-side pooling on top of a pooled one.
+Not tested: Neon. Step 1.2, Part B runs the step 1.1 tests there once, as
+`app_runtime`. The app will use Neon's pooled connection string with a small pool,
+and migrations the direct one, confirmed by that run. Neon's docs, read by the tech
+lead on December 24, 2026, make pooled connections the default for web apps, say
+that `set_config(..., true)` works on them, and keep direct ones for migrations and
+`pg_dump`. The page on connection methods (Sources) warns against client-side
+pooling on top of a pooled connection, so the pool stays small (INFERENCE).
 
 ## Main alternative
 Neon's WebSocket `Pool` for the driver; Prisma interactive transactions for the
