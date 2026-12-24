@@ -25,14 +25,14 @@ You steer, Claude Code builds, and GitHub keeps the record. Every step below bec
 
 ## Where we are
 
-**Now:** Phase 0 is done. Its gate checklist is ticked and the report is [docs/gates/phase-0.md](gates/phase-0.md). Next is Phase 1, step 1.1. `main` is live at `freelancer-platform-rouge.vercel.app`, and every pull request gets a protected preview on Vercel. A repository ruleset makes changes to `main` go through a pull request and requires `ci-ok` from an up-to-date branch. Secret scanning with push protection and Dependabot alerts are on too. Last updated Dec 23, 2026.
+**Now:** Phase 1, step 1.1 (tenant transactions with Drizzle) is in progress. Its spec is [docs/specs/1.1.md](specs/1.1.md), and ADR #5 records the choice, Drizzle over TCP `pg`. Next is the spec's Part B: Sonnet builds `withTenant()` and its tests on `step/1.1-with-tenant`. Phase 0 is done; its gate report is [docs/gates/phase-0.md](gates/phase-0.md). `main` is live at `freelancer-platform-rouge.vercel.app`, and every pull request gets a protected preview on Vercel. A repository ruleset makes changes to `main` go through a pull request and requires `ci-ok` from an up-to-date branch. Secret scanning with push protection and Dependabot alerts are on too. Last updated Dec 24, 2026.
 
 Move this line forward every time a step changes status. Phase status comes from its step table: a phase is Done only after its gate checklist is ticked.
 
 | Phase | Goal | Gate, in one line | Status | Started | Finished |
 | --- | --- | --- | --- | --- | --- |
 | 0 · Foundation | A clean repo that deploys a health check, with CI and agent guardrails | CI green on `main`; the hooks block a protected-test edit | Done | Nov 24, 2026 | Dec 21, 2026 |
-| 1 · Tenancy and sign-in | Users sign up, create a workspace, and only ever see their own data | Isolation suite green; runtime-role test passes; red team finds no cross-tenant path | Not started |  |  |
+| 1 · Tenancy and sign-in | Users sign up, create a workspace, and only ever see their own data | Isolation suite green; runtime-role test passes; red team finds no cross-tenant path | In progress | Dec 24, 2026 |  |
 | 2 · Page editor | A signed-in user builds a page, saves drafts, publishes and rolls back | Concurrent-save, rich-text and publish e2e tests green | Not started |  |  |
 | 3 · Public sites | Published pages are live on the sites hostname | Host-routing tests green; app cookies never reach the sites host | Not started |  |  |
 | 4 · Media uploads | Tenants upload images safely | SVG, spoofed and oversized files rejected by tests | Not started |  |  |
@@ -120,7 +120,7 @@ Users sign up, get a workspace, and can only ever reach their own data. This pha
 
 | ID | Step | Model | Done when | Status | Evidence |
 | --- | --- | --- | --- | --- | --- |
-| 1.1 | Spike: Drizzle on Neon's WebSocket `Pool`, with `withTenant()` calling `set_config(..., true)` inside a transaction (F21, ADR #5) | Sonnet | A test shows the tenant setting inside the transaction and gone after it; ADR #5 records Drizzle or Prisma | Not started |  |
+| 1.1 | Spike: Drizzle on a TCP `pg` `Pool`, with `withTenant()` calling `set_config(..., true)` inside a transaction (F21, ADR #5) | Sonnet | A test shows the tenant setting inside the transaction and gone after it; ADR #5 records Drizzle or Prisma | In progress | Spec written Dec 24, [issue #61](https://github.com/elchinatalpf/freelancer-platform/issues/61) |
 | 1.2 | Database roles: an owner role for migrations, `app_runtime` created with SQL, a separate `BYPASSRLS` maintenance role for backups and backfills; local Postgres 18 in Docker | Sonnet | The role test passes: runtime role is not superuser, has no `BYPASSRLS`, owns nothing, cannot `TRUNCATE` (F26, F22) | Not started |  |
 | 1.3 | Tenancy schema: `tenant_id` on every tenant table, RLS enabled and forced, the `nullif` policy, `security_invoker` on views | Sonnet | Schema test and isolation suite green: cross-tenant read, insert and update fail; no context and empty context return zero rows; pooled connections never leak context | Not started |  |
 | 1.4 | Better Auth: GitHub and Google sign-in with no passwords (step 1.8 adds the providers), the organization plugin with one workspace per user at sign-up, active workspace on the session, `__Host-` cookie. Auth tables sit outside RLS and only Better Auth touches them | Sonnet | e2e: sign up, sign in, sign out; the session carries the active workspace | Not started |  |
