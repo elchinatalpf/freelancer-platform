@@ -51,6 +51,13 @@ jobs:
           cache: true
           require-lockfile: true
       - run: pnpm check
+      # Nothing that pnpm check runs may change the repository's files. Limit: this
+      # catches mistakes, not code that hides its changes from git.
+      - name: pnpm check changed no file
+        run: |
+          changes=$(git status --porcelain)
+          echo "$changes"
+          test -z "$changes"
 
   e2e:
     runs-on: ubuntu-26.04

@@ -40,6 +40,22 @@ tests/security/      red-team tests; protected
 pnpm check green; new behavior has tests; the spec's acceptance tests pass;
 the PR body follows .github/pull_request_template.md, including "How this works".
 
+## Working with the owner
+- Project state comes from docs/Playbook.md, git and GitHub.
+- The sandbox blocks installs, downloads and worktrees: give the owner a Terminal
+  command. Scratch files go in the session scratchpad. Search with `git grep`.
+
+Main session only, not subagents:
+- Before a new branch: `git switch main`, `git pull --ff-only`, then branch. If it
+  is not a fast-forward, stop and report.
+- After opening a PR, stop until the owner says it is merged. Never merge unless the
+  owner asks for that merge.
+- While CI, a subagent or a push on an open PR is still running, start every message
+  with "Don't merge yet" and name what is running. Say plainly when it is safe to
+  merge.
+- Keep docs/Playbook.md status current, with evidence. Tick gate boxes only when the
+  owner says so.
+
 ## Conventions
 kebab-case files, PascalCase components, camelCase functions.
 Copy the patterns in src/features/workspace-profile/ (the golden slice).

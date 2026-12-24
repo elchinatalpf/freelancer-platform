@@ -1,8 +1,8 @@
 // Tests for guard.mjs, ci.yml and the done-gate hook.
 // Run: node --test .github/scripts/guard.test.mjs
-// The numbers are the acceptance tests in docs/specs/0.6.md, and "gate fix A" and
-// "gate fix C" are groups A and C of docs/specs/0-gate-fixes.md. No dependencies:
-// the guard job installs nothing.
+// The numbers are the acceptance tests in docs/specs/0.6.md, "gate fix A" and
+// "gate fix C" are groups A and C of docs/specs/0-gate-fixes.md, and "post-gate"
+// is docs/specs/0-post-gate.md. No dependencies: the guard job installs nothing.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
@@ -1798,6 +1798,17 @@ exec "${real}" "$@"
   });
 });
 
+// `pnpm check` and, right after it, the step that fails the job when the run
+// changed a file or left a new one (docs/specs/0-post-gate.md, C).
+const CLEAN_TREE_STEP = [
+  "      - run: pnpm check",
+  "      - name: pnpm check changed no file",
+  "        run: |",
+  "          changes=$(git status --porcelain)",
+  '          echo "$changes"',
+  '          test -z "$changes"',
+];
+
 // Decision 1 of the spec, read from the workflow's text: no YAML parser, since
 // there are no dependencies. A form it cannot read counts as a violation.
 function checkWorkflow(text) {
@@ -1884,6 +1895,19 @@ function checkWorkflow(text) {
       // the scan would pass without reading the history.
       if (name === "secrets" && !body.includes("          fetch-depth: 0"))
         errors.push("the secret scan does not fetch the whole history");
+      // Line for line, in its place and with nothing after its script, so that
+      // neither `if:` nor `continue-on-error:` can weaken the step.
+      if (name === "check") {
+        const content = body.filter(isContent);
+        const at = content.indexOf(CLEAN_TREE_STEP[0]);
+        const end = at + CLEAN_TREE_STEP.length;
+        if (
+          at === -1 ||
+          content.slice(at, end).join("\n") !== CLEAN_TREE_STEP.join("\n") ||
+          (end < content.length && indent(content[end]) > 6)
+        )
+          errors.push("the check job lets pnpm check change a file");
+      }
     });
   }
   if (jobs.length === 0) errors.push("no job found");
@@ -1976,6 +2000,7 @@ describe("acceptance test 4: ci.yml keeps decision 1", () => {
     "an expression in a one-line run": [
       /run: pnpm check$/m,
       "run: echo ${{ github.head_ref }}",
+      /inside a run/,
     ],
     "an expression in a block run": [
       /run: \|\n/,
@@ -1984,14 +2009,33 @@ describe("acceptance test 4: ci.yml keeps decision 1", () => {
     "an expression on a run's second line": [
       /run: pnpm check$/m,
       "run: pnpm check\n          ${{ github.head_ref }}",
+      /inside a run/,
+    ],
+    "a check job without the clean-tree step": [
+      /^ {6}- name: pnpm check changed no file\n(?: {8}.*\n)+/m,
+      "",
+      /change a file/,
+    ],
+    "a clean-tree step that may fail": [
+      /^ {10}test -z "\$changes"\n/m,
+      '          test -z "$changes"\n        continue-on-error: true\n',
+      /change a file/,
+    ],
+    "a clean-tree step that may be skipped": [
+      /(?<=^ {6}- name: pnpm check changed no file\n)/m,
+      "        if: false\n",
+      /change a file/,
     ],
   };
-  for (const [name, [pattern, replacement]] of Object.entries(breaks)) {
+  for (const [name, [pattern, replacement, reason]] of Object.entries(breaks)) {
     it(`rejects ${name}`, () => {
       const text = workflow();
       const broken = text.replace(pattern, () => replacement);
       assert.notEqual(broken, text, "the edit did not apply");
-      assert.notDeepEqual(checkWorkflow(broken).errors, []);
+      const { errors } = checkWorkflow(broken);
+      assert.notDeepEqual(errors, []);
+      // Some edits break two rules, so those name the one they are here for.
+      if (reason) assert.match(errors.join("\n"), reason);
     });
   }
 });
@@ -2236,4 +2280,23 @@ describe("gate fix E: sandbox settings", () => {
     for (const rule of ["Bash(pnpm lint *)", "Bash(pnpm test *)"])
       assert.ok(!permissions.allow.includes(rule), `allow still has ${rule}`);
   });
+});
+
+// protect-paths and the sandbox block every memory save, so auto memory could
+// only go stale, and a save attempt can stop a build.
+describe("post-gate B: auto memory is off", () => {
+  const memoryIsOff = (settings) => settings.autoMemoryEnabled === false;
+  const settings = () => JSON.parse(repoFile(".claude/settings.json"));
+  it("the repository's settings set autoMemoryEnabled to false", () =>
+    assert.ok(memoryIsOff(settings()), "autoMemoryEnabled is not false"));
+  // Changed copies, so that the real file never holds a wrong value.
+  for (const [what, value] of [
+    ["missing", undefined],
+    ["true", true],
+  ])
+    it(`fails a copy with autoMemoryEnabled ${what}`, () =>
+      assert.ok(
+        !memoryIsOff({ ...settings(), autoMemoryEnabled: value }),
+        `a copy with it ${what} passes`,
+      ));
 });
