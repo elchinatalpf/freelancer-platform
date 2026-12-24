@@ -43,9 +43,10 @@
   - A local .vercel/ breaks sandboxed lint and format:check.
   - Glob denyWrite entries work on macOS only.
   - Demo step 7 had no integration tests to run.
+  - Switching to a branch based on `main` from before PR #57 loads the old settings, so the sandbox is off until you switch back or rebase.
 - Process: A–D were probably built in auto mode (unverified). Accidental "don't ask again" allows were found and removed on 2026-12-14.
 - protect-paths NITs: one valid plus one malformed path key; Linux case-fold difference. No managed settings.
-- Dependabot: 5 advisories (4 moderate, 1 low), for the post-gate kit PR.
+- Dependabot: 5 advisories (4 moderate, 1 low), for the post-gate kit PR. That PR (issue #59) cleared the alerts: `pnpm audit` says "No known vulnerabilities found". Dependabot rescans only after the merge.
 
 ## Checklist evidence
 
@@ -79,4 +80,6 @@
 - `agents/red-team.md`: the agent that attacks the app at a phase gate and proves each finding with a failing test in `tests/security/`.
 - `skills/status/SKILL.md`: the `/status` command. It reads git and GitHub, changes nothing, and says where the build stands and which step is next.
 
-## Result: PASS, pending owner confirmation of items 1 and 4 in GitHub and item 5
+## Result: PASS
+
+The owner confirmed the GitHub items on Dec 18 and 20 and signed off the `.claude/` item on Dec 21.
