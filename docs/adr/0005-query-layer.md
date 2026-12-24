@@ -34,18 +34,25 @@ server-only 0.0.1):
 - 50 parallel tenants on a pool of 5 each saw only their own id.
 - Control: `set_config(..., false)` leaked to the next query on that connection.
   Changing `true` to `false` in `withTenant` made the tests fail.
+- On a pool of 1 without a guard, tenant A's leftover `tx` ran inside tenant B's
+  transaction and saw B. So did a query builder made from it earlier, and a
+  `Promise.all` branch that outlived a failed one. With the guard, a Proxy of the
+  client that rejects queries once the transaction has settled, all three rejected
+  and every other case still passed.
 - The four packages installed under our supply-chain settings with no build
   scripts. `pnpm audit` was clean and `pnpm check` passed.
 
-Not tested: Neon's pooled endpoint, until step 1.2.
+Not tested: Neon, until step 1.2. That step also chooses Neon's direct or pooled
+connection string, because Neon's page on connection methods (Sources) warns
+against client-side pooling on top of a pooled one.
 
 ## Main alternative
 Neon's WebSocket `Pool` for the driver; Prisma interactive transactions for the
 query layer.
 
 ## Revisit if
-Step 1.2 finds, on Neon's pooled endpoint, the setting missing inside the
-transaction or still there after it.
+Step 1.2 finds, on Neon, the setting missing inside the transaction or still
+there after it.
 
 ## Confidence
 High for the transaction pattern on plain Postgres, which was tested. Moderate on
@@ -56,4 +63,4 @@ Neon until step 1.2.
 - `docs/review iteration 1.md`, ADR table row 5; "Multi-tenancy and Row-Level Security", rules 3 and 5; F21; Q3
 - `docs/Iteration 2 cross-check.md` (Neon serverless driver)
 - [PostgreSQL: SET](https://www.postgresql.org/docs/19/sql-set.html)
-- Neon's recommendation: from the tech lead; the page was not opened for this ADR
+- [Neon: Choosing your connection method](https://neon.com/docs/connect/choose-connection), section "Deploying to Vercel or Cloudflare with platform pooling?", read by the tech lead on Dec 24, 2026
