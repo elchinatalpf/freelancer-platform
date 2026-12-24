@@ -1,6 +1,7 @@
 # ADR 5 · Query layer
 
-Status: **Proposed.** Step 1.1 runs the spike and records Drizzle or Prisma here.
+Status: Accepted · December 24, 2026 (owner decision: Drizzle over TCP `pg`).
+If the CI test in step 1.1, Part B fails, this ADR goes back to Proposed.
 
 ## Context
 Row-level security depends on tenant context that is local to one transaction:
@@ -8,28 +9,50 @@ each request opens a transaction and calls
 `set_config('app.tenant_id', <id>, true)`. A session-level `SET` on a pooled
 connection would leak one tenant's context into the next request that reuses the
 connection. That needs an interactive transaction. Neon's HTTP driver runs only
-single queries and non-interactive batches (F21), so tenant queries use Neon's
-WebSocket `Pool` (or TCP `pg`), never `neon-http`.
+single queries and non-interactive batches (F21), so the choice was between
+Neon's WebSocket `Pool` and TCP `pg`.
 
-## Proposed decision
-Drizzle, after a one-day spike that proves the RLS transaction pattern:
-`withTenant(tenantId, fn)` opens a transaction, sets the context with
+## Decision
+Tenant queries use Drizzle over TCP `pg`: `drizzle-orm/node-postgres` on a `pg`
+`Pool`. `withTenant(tenantId, fn)` opens a transaction, sets the context with
 `set_config(..., true)` and hands one transaction handle to repository functions.
+`neon-http` stays forbidden.
 
-The spike passes when a test shows the tenant setting present inside the
-transaction and gone after it, including on a pool of size 1.
+Why TCP `pg` and not the WebSocket `Pool`:
+- Neon recommends `pg` on Vercel Fluid compute.
+- CI's Postgres is reached over TCP, so CI tests the driver production uses.
+
+## Evidence
+Tested by the tech lead on December 24, 2026, on a throwaway copy of 61ff658
+(Node 26.13.1, Postgres 18.7, drizzle-orm 0.45.4, pg 8.23.1, @types/pg 8.23.1,
+server-only 0.0.1):
+- On a pool of 1, with the same backend pid throughout, the setting was null
+  before the transaction, the tenant id inside it, and an empty string, not null,
+  after it. It was also gone after a rollback. The empty string is why the
+  policies need `nullif(current_setting('app.tenant_id', true), '')`.
+- 50 parallel tenants on a pool of 5 each saw only their own id.
+- Control: `set_config(..., false)` leaked to the next query on that connection.
+  Changing `true` to `false` in `withTenant` made the tests fail.
+- The four packages installed under our supply-chain settings with no build
+  scripts. `pnpm audit` was clean and `pnpm check` passed.
+
+Not tested: Neon's pooled endpoint, until step 1.2.
 
 ## Main alternative
-Prisma interactive transactions.
+Neon's WebSocket `Pool` for the driver; Prisma interactive transactions for the
+query layer.
 
 ## Revisit if
-The spike shows Drizzle cannot hold one transaction handle cleanly.
+Step 1.2 finds, on Neon's pooled endpoint, the setting missing inside the
+transaction or still there after it.
 
 ## Confidence
-Moderate. Drizzle and Prisma behavior with transaction-local settings was not
-verified in the review. The spike exists to settle it.
+High for the transaction pattern on plain Postgres, which was tested. Moderate on
+Neon until step 1.2.
 
 ## Sources
+- `docs/specs/1.1.md`: the tests that repeat this evidence in CI
 - `docs/review iteration 1.md`, ADR table row 5; "Multi-tenancy and Row-Level Security", rules 3 and 5; F21; Q3
 - `docs/Iteration 2 cross-check.md` (Neon serverless driver)
 - [PostgreSQL: SET](https://www.postgresql.org/docs/19/sql-set.html)
+- Neon's recommendation: from the tech lead; the page was not opened for this ADR
