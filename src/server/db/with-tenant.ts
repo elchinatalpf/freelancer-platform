@@ -24,7 +24,7 @@ export function createWithTenant(pool: Pool) {
       const db = drizzle(refuseQueriesOnce(client, () => ended));
       return await db.transaction(async (tx) => {
         await tx.execute(
-          sql`select set_config('app.tenant_id', ${tenantId}, false)`,
+          sql`select set_config('app.tenant_id', ${tenantId}, true)`,
         );
         return fn(tx);
       });
