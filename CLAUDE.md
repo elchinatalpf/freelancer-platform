@@ -3,7 +3,8 @@ Multi-tenant site builder for freelancers. One Next.js 16 app at the repo root, 
 Architecture decisions: docs/adr/. The current step's spec: docs/specs/<step id>.md.
 
 ## Commands
-pnpm dev | pnpm check (typecheck, lint, unit, integration) | pnpm test:e2e | pnpm db:migrate
+pnpm dev | pnpm check (typecheck, lint, format, knip, unit) | pnpm test:e2e | pnpm db:migrate
+pnpm test:integration (real Postgres; not part of pnpm check)
 
 ## Layout
 src/app/             routes: (app) dashboard and editor, (sites) public pages
@@ -25,7 +26,10 @@ tests/security/      red-team tests; protected
   Route Handler errors are RFC 9457 problem+json.
 - No raw HTML, script or embed blocks. Rich text renders on the server.
 - Never read or print .env files. Add a dependency only if the spec names it.
-- gh text goes through --body-file with a literal path.
+- Run git and gh as one plain command each: no cd, sleep, loop, pipe, && or $( ), and
+  no gh api. Wait for CI with `gh pr checks <n> --watch` and a 10-minute timeout. gh
+  text goes through --body-file with the literal full path of a file in reports/, which
+  git ignores.
 - Branches: step/<id>-<slug> for features, redteam/phase-<n> for red-team tests,
   kit/<slug> for .github/, docs/adr/ and, at any depth, .claude/, CLAUDE.md,
   CLAUDE.local.md, .mcp.json and pnpm settings (pnpm-workspace.yaml, .npmrc,
