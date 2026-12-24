@@ -13,7 +13,7 @@ blueprint skipped") as amended by `docs/Playbook.md`, which wins any conflict.
 | [2](0002-hosting.md) | Hosting | Accepted | step 3.1 confirms |
 | [3](0003-domain-layout.md) | Domain layout | Accepted | step 3.1 records the setup |
 | [4](0004-read-write-path.md) | Read and write path | Accepted | |
-| [5](0005-query-layer.md) | Query layer | Proposed | step 1.1 decides |
+| [5](0005-query-layer.md) | Query layer | Accepted | steps 1.1 (CI) and 1.2 (Neon) confirm |
 | [6](0006-authentication.md) | Authentication | Accepted | |
 | [7](0007-api-contract.md) | API contract | Accepted | |
 | [8](0008-page-storage.md) | Puck page storage | Accepted | |

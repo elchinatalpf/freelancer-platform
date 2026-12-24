@@ -1,5 +1,6 @@
 // The unit project alone. vitest.config.ts includes it. Stryker uses this file
 // directly, because its Vitest runner has no option to pick one project.
+import { fileURLToPath } from "node:url";
 import { configDefaults, defineConfig } from "vitest/config";
 
 // Inline projects inherit nothing from a root config, so every project spreads
@@ -7,7 +8,15 @@ import { configDefaults, defineConfig } from "vitest/config";
 export const shared = {
   // No test reads .env files. Without this, Vite loads them from the root.
   envDir: false,
-  resolve: { tsconfigPaths: true },
+  resolve: {
+    tsconfigPaths: true,
+    // server-only throws in Vitest. By path: the package does not export empty.js.
+    alias: {
+      "server-only": fileURLToPath(
+        new URL("node_modules/server-only/empty.js", import.meta.url),
+      ),
+    },
+  },
 } as const;
 
 export const sharedTest = {
