@@ -48,8 +48,9 @@ That run has to confirm it, and also looks there for a tenant id left behind.
 Migrations will use the direct string, which the run uses too; the first migration
 comes in step 1.3. Neon's docs, read by the tech lead on December 24, 2026, make
 pooled connections the default for web apps, say that `set_config(..., true)` works
-on them, and keep direct ones for migrations and `pg_dump`. The page on connection methods (Sources) warns against client-side
-pooling on top of a pooled connection, so the pool stays small (INFERENCE).
+on them, and keep direct ones for migrations and `pg_dump`. The page on connection
+methods (Sources) warns against client-side pooling on top of a pooled connection,
+so the pool stays small (INFERENCE).
 
 ## Main alternative
 Neon's WebSocket `Pool` for the driver; Prisma interactive transactions for the
