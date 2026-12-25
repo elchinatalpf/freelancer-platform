@@ -39,7 +39,11 @@
       "Bash(git diff *)",
       "Bash(git log *)",
       "Bash(gh issue view *)",
-      "Bash(gh pr view *)"
+      "Bash(gh pr view *)",
+      "Bash(gh run view *)",
+      "Bash(gh run list *)",
+      "Bash(gh pr checks *)",
+      "Bash(gh pr diff *)"
     ]
   },
   "sandbox": {
@@ -56,7 +60,8 @@
       "git branch *",
       "gh pr *",
       "gh run *",
-      "gh issue *"
+      "gh issue *",
+      "pnpm test:integration"
     ],
     "filesystem": {
       "denyWrite": [

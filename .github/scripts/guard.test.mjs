@@ -2168,7 +2168,9 @@ describe("gate fix E: sandbox settings", () => {
     assert.equal(sandbox.allowUnsandboxedCommands, false);
     assert.equal(sandbox.autoAllowBashIfSandboxed, true);
     // Only the git commands that must write .git/ or check out files under denied
-    // folders, and the gh commands that fail TLS inside the sandbox. A read-only
+    // folders, the gh commands that fail TLS inside the sandbox, and the
+    // integration tests, whose database driver cannot connect from inside it
+    // (docs/specs/1.2.md; no wildcard, so no flag can follow). A read-only
     // excluded command skips approval and runs unsandboxed, so `git diff
     // --no-index` and `git grep --no-index` would read a secrets file; every
     // other git command stays sandboxed, where the Read deny rules apply.
@@ -2182,6 +2184,7 @@ describe("gate fix E: sandbox settings", () => {
       "gh pr *",
       "gh run *",
       "gh issue *",
+      "pnpm test:integration",
     ]);
   });
 
@@ -2280,6 +2283,27 @@ describe("gate fix E: sandbox settings", () => {
     for (const rule of ["Bash(pnpm lint *)", "Bash(pnpm test *)"])
       assert.ok(!permissions.allow.includes(rule), `allow still has ${rule}`);
   });
+
+  it("allows exactly these commands, and only the gh commands that read", () =>
+    // gh runs outside the sandbox, so an allowed `gh pr comment --body-file`
+    // could post a secrets file with no prompt. The whole list is compared, so
+    // that a wider rule, such as Bash(gh:*) or Bash(git fetch *), fails too.
+    assert.deepEqual(permissions.allow, [
+      "Bash(pnpm check)",
+      "Bash(pnpm test:unit)",
+      "Bash(pnpm test:integration)",
+      "Bash(pnpm lint)",
+      "Bash(pnpm typecheck)",
+      "Bash(git status)",
+      "Bash(git diff *)",
+      "Bash(git log *)",
+      "Bash(gh issue view *)",
+      "Bash(gh pr view *)",
+      "Bash(gh run view *)",
+      "Bash(gh run list *)",
+      "Bash(gh pr checks *)",
+      "Bash(gh pr diff *)",
+    ]));
 });
 
 // protect-paths and the sandbox block every memory save, so auto memory could
