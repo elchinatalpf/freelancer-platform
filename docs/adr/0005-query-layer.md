@@ -43,11 +43,12 @@ server-only 0.0.1):
   scripts. `pnpm audit` was clean and `pnpm check` passed.
 
 Not tested: Neon. Step 1.2, Part B runs the step 1.1 tests there once, as
-`app_runtime`. The app will use Neon's pooled connection string with a small pool,
-and migrations the direct one, confirmed by that run. Neon's docs, read by the tech
-lead on December 24, 2026, make pooled connections the default for web apps, say
-that `set_config(..., true)` works on them, and keep direct ones for migrations and
-`pg_dump`. The page on connection methods (Sources) warns against client-side
+`app_runtime`. The app will use Neon's pooled connection string with a small pool.
+That run has to confirm it, and also looks there for a tenant id left behind.
+Migrations will use the direct string, which the run uses too; the first migration
+comes in step 1.3. Neon's docs, read by the tech lead on December 24, 2026, make
+pooled connections the default for web apps, say that `set_config(..., true)` works
+on them, and keep direct ones for migrations and `pg_dump`. The page on connection methods (Sources) warns against client-side
 pooling on top of a pooled connection, so the pool stays small (INFERENCE).
 
 ## Main alternative
