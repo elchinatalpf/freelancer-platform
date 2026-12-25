@@ -2284,20 +2284,26 @@ describe("gate fix E: sandbox settings", () => {
       assert.ok(!permissions.allow.includes(rule), `allow still has ${rule}`);
   });
 
-  it("allows only the gh commands that read", () =>
+  it("allows exactly these commands, and only the gh commands that read", () =>
     // gh runs outside the sandbox, so an allowed `gh pr comment --body-file`
-    // could post a secrets file with no prompt.
-    assert.deepEqual(
-      permissions.allow.filter((rule) => rule.startsWith("Bash(gh ")),
-      [
-        "Bash(gh issue view *)",
-        "Bash(gh pr view *)",
-        "Bash(gh run view *)",
-        "Bash(gh run list *)",
-        "Bash(gh pr checks *)",
-        "Bash(gh pr diff *)",
-      ],
-    ));
+    // could post a secrets file with no prompt. The whole list is compared, so
+    // that a wider rule, such as Bash(gh:*) or Bash(git fetch *), fails too.
+    assert.deepEqual(permissions.allow, [
+      "Bash(pnpm check)",
+      "Bash(pnpm test:unit)",
+      "Bash(pnpm test:integration)",
+      "Bash(pnpm lint)",
+      "Bash(pnpm typecheck)",
+      "Bash(git status)",
+      "Bash(git diff *)",
+      "Bash(git log *)",
+      "Bash(gh issue view *)",
+      "Bash(gh pr view *)",
+      "Bash(gh run view *)",
+      "Bash(gh run list *)",
+      "Bash(gh pr checks *)",
+      "Bash(gh pr diff *)",
+    ]));
 });
 
 // protect-paths and the sandbox block every memory save, so auto memory could
