@@ -12,7 +12,7 @@
 //   devEngines and engines keys.
 // No branch may add a symlink, a submodule, an install script, a script named
 // __proto__, constructor or prototype, or a root binding.gyp, or change, rename
-// or delete a drizzle/*.sql that is on main.
+// or delete a drizzle/*.sql that is on main, or its entry in Drizzle's journal.
 //
 // A pull request runs its own copy of this file, so it catches slips, not a
 // deliberate rewrite: read the whole diff of any PR that touches .github/.
@@ -304,11 +304,37 @@ function changedEntries(headSha) {
   return entries;
 }
 
+// Only a regular file (mode 100...) has text; checkModes rejects links.
+const text = (mode, id) =>
+  mode.startsWith("100") ? git("cat-file", "blob", id) : null;
+
+// Drizzle runs each migration whose `when` in this journal is newer than the last
+// one it applied. So the entries on the base must stay, first and unchanged: a
+// later `when` would run an old migration on Neon again. New entries go after.
+function checkJournal(entries) {
+  return entries
+    .filter(({ path: file }) => fold(file) === "drizzle/meta/_journal.json")
+    .flatMap(({ path: file, mode, oldMode, oldId, id }) => {
+      try {
+        const [before, after] = [text(oldMode, oldId), text(mode, id)].map(
+          (json) =>
+            (json === null ? [] : (JSON.parse(json).entries ?? [])).map(
+              (entry) => JSON.stringify(entry),
+            ),
+        );
+        return before.every((entry, i) => entry === after[i])
+          ? []
+          : [
+              `${quote(file)} must keep the entries it has on main, first and unchanged.`,
+            ];
+      } catch {
+        return [`${quote(file)} cannot be read.`];
+      }
+    });
+}
+
 // checkToolKeys for each changed package.json, at any depth.
 function checkManifests(entries) {
-  // Only a regular file (mode 100...) has text; checkModes rejects links.
-  const text = (mode, id) =>
-    mode.startsWith("100") ? git("cat-file", "blob", id) : null;
   return entries
     .filter(
       ({ path: file }) => path.posix.basename(fold(file)) === "package.json",
@@ -342,6 +368,7 @@ function checkPullRequest() {
     ...checkPaths(head.ref, paths),
     ...checkModes(entries),
     ...checkMigrations(entries),
+    ...checkJournal(entries),
     ...(head.ref.startsWith("step/") ? checkManifests(entries) : []),
   ];
 }

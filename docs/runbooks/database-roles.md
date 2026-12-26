@@ -114,9 +114,9 @@ After `COPIED`, **save the password before you copy the next command**: copying
 anything else replaces it. If you lose one, run its step again, which makes a new
 password.
 
-If a step does not end with `COPIED`, nothing was copied: stop and report the
-step's number. Do not copy the output anywhere, because an error can repeat the
-password.
+If a step does not end with `COPIED`, stop and report the step's number. The
+password you saved before may no longer work. Do not copy the output anywhere,
+because an error can repeat the new password.
 
 ### 7. `app_owner`
 

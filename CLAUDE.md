@@ -23,7 +23,8 @@ tests/security/      red-team tests; protected
   from the session, never from request input.
 - Every new tenant table gets tenant_id, RLS enabled and forced, the nullif policy
   and an isolation test. Foreign keys between tenant tables and unique constraints
-  include tenant_id. The schema test fails otherwise.
+  include tenant_id; only the public slug is unique across tenants. The schema test
+  fails otherwise.
 - Validate all input with src/contracts. Server Actions return ActionResult<T>;
   Route Handler errors are RFC 9457 problem+json.
 - No raw HTML, script or embed blocks. Rich text renders on the server.

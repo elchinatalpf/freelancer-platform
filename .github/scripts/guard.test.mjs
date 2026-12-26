@@ -905,6 +905,45 @@ describe("step 1.3: a migration on main stays as it is", () => {
     );
     passes(runGuard(pr));
   });
+  describe("and so does its entry in Drizzle's journal", () => {
+    const JOURNAL = "drizzle/meta/_journal.json";
+    const entry = (idx, when) => ({ idx, when, tag: `000${idx}_x` });
+    const journal = (...entries) =>
+      JSON.stringify({ version: "7", dialect: "postgresql", entries });
+    const [first, second] = [entry(0, 100), entry(1, 200)];
+    const base = { [JOURNAL]: journal(first, second) };
+    const run = (branch, change) => runGuard(pullRequest(branch, change, base));
+    const writes = (text) => (repo) => repo.write(JOURNAL, text);
+    const WRONG = {
+      "a later time": writes(journal(first, entry(1, 300))),
+      "a removed entry": writes(journal(first)),
+      "another order": writes(journal(second, first)),
+      "an entry put before it": writes(journal(entry(2, 50), first, second)),
+      "no entries": writes("{}"),
+      "a deleted journal": (repo) => remove(repo, JOURNAL),
+    };
+    for (const branch of ["step/1.3-x", "kit/x", "redteam/phase-1"])
+      for (const [what, change] of Object.entries(WRONG))
+        it(`${what} fails on ${branch}`, () =>
+          fails(run(branch, change), /_journal\.json" must keep the entries/));
+
+    it("a journal it cannot read fails", () => {
+      for (const text of ["{ not json", "null", '{ "entries": 1 }'])
+        fails(
+          run("step/1.3-x", writes(text)),
+          /_journal\.json" cannot be read/,
+        );
+    });
+    it("a new entry after them passes, whatever the layout", () => {
+      const text = JSON.parse(journal(first, second, entry(2, 300)));
+      const change = writes(JSON.stringify(text, null, 2));
+      passes(run("step/1.3-x", change));
+    });
+    it("the first journal passes", () =>
+      passes(
+        runGuard(pullRequest("step/1.3-x", writes(journal(first, second)))),
+      ));
+  });
   it("a migration that reached main after the branch began counts", () => {
     const repo = makeRepo();
     repo.git("switch", "-q", "-c", "step/1.3-x");
