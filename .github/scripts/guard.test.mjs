@@ -847,6 +847,86 @@ describe("gate fix A: names compared after a case fold", () => {
   });
 });
 
+// Once a migration is on main it may have run on Neon, so a change to it would
+// never reach that database. protect-paths.mjs has the same rule for file edits.
+describe("step 1.3: a migration on main stays as it is", () => {
+  const FILE = "drizzle/0000_init.sql";
+  const files = { [FILE]: "select 1;\n", "drizzle/meta/_journal.json": "{}\n" };
+  const onMain = (file) =>
+    new RegExp(`"${file.replaceAll(".", "\\.")}" is on main`);
+  const remove = (repo, file = FILE) => rmSync(path.join(repo.dir, file));
+  const CHANGES = {
+    changed: (repo) => repo.write(FILE, "select 2;\n"),
+    renamed: (repo) => repo.git("mv", FILE, "drizzle/0000_other.sql"),
+    "moved out of drizzle/": (repo) => {
+      repo.write("docs/keep.md");
+      repo.git("mv", FILE, "docs/0000_init.sql");
+    },
+    deleted: (repo) => remove(repo),
+    "made executable": (repo) => chmodSync(path.join(repo.dir, FILE), 0o755),
+    "replaced by a link": (repo) => {
+      remove(repo);
+      symlinkSync("meta/_journal.json", path.join(repo.dir, FILE));
+    },
+  };
+  for (const branch of ["step/1.3-x", "kit/x", "redteam/phase-1"])
+    for (const [what, change] of Object.entries(CHANGES))
+      it(`one that is ${what} fails on ${branch}`, () =>
+        fails(runGuard(pullRequest(branch, change, files)), onMain(FILE)));
+
+  it("one in a subfolder or in capitals counts too", () => {
+    for (const file of ["drizzle/old/0000_a.sql", "Drizzle/0000_A.SQL"]) {
+      const pr = pullRequest("step/1.3-x", (repo) => remove(repo, file), {
+        [file]: "select 1;\n",
+      });
+      fails(runGuard(pr), onMain(file));
+    }
+  });
+  it("a new one passes, also when a later commit edits it", () => {
+    const pr = pullRequest(
+      "step/1.3-x",
+      (repo) => {
+        repo.write("drizzle/0001_pages.sql", "select 1;\n");
+        repo.commit("generated");
+        repo.write("drizzle/0001_pages.sql", "select 2;\n");
+      },
+      files,
+    );
+    passes(runGuard(pr));
+  });
+  it("drizzle-kit's own files and SQL elsewhere may change", () => {
+    const pr = pullRequest(
+      "step/1.3-x",
+      (repo) => {
+        repo.write("drizzle/meta/_journal.json", '{ "entries": [] }\n');
+        repo.write("src/server/db/roles.sql", "select 2;\n");
+      },
+      { ...files, "src/server/db/roles.sql": "select 1;\n" },
+    );
+    passes(runGuard(pr));
+  });
+  it("a migration that reached main after the branch began counts", () => {
+    const repo = makeRepo();
+    repo.git("switch", "-q", "-c", "step/1.3-x");
+    repo.write("src/a.ts");
+    repo.commit("own change");
+    repo.git("switch", "-q", "main");
+    repo.write(FILE, "select 1;\n");
+    repo.commit("a migration lands on main");
+    repo.git("switch", "-q", "step/1.3-x");
+    repo.git("merge", "-q", "--no-edit", "main");
+    const run = () => {
+      const head = mergeCommit(repo, "step/1.3-x");
+      return runGuard({ repo, branch: "step/1.3-x", head });
+    };
+    passes(run());
+    repo.git("switch", "-q", "step/1.3-x");
+    repo.write(FILE, "select 2;\n");
+    repo.commit("change it");
+    fails(run(), onMain(FILE));
+  });
+});
+
 // The Stop hook, run as Claude Code runs it, from a copy inside a throwaway
 // project on a step/ branch. HOME is a temporary folder, so no case touches the
 // real ~/.claude/settings.json.

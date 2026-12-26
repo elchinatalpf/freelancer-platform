@@ -12,8 +12,9 @@ Multi-tenant site builder for freelancers. One Next.js 16 app at the repo root, 
 Architecture decisions: docs/adr/. The current step's spec: docs/specs/<step id>.md.
 
 ## Commands
-pnpm dev | pnpm check (typecheck, lint, format, knip, unit) | pnpm test:e2e | pnpm db:migrate
+pnpm dev | pnpm check (typecheck, lint, format, knip, unit) | pnpm test:e2e
 pnpm test:integration (real Postgres; not part of pnpm check)
+pnpm db:generate (writes the next migration to drizzle/) | pnpm db:migrate (applies them)
 
 ## Layout
 src/app/             routes: (app) dashboard and editor, (sites) public pages
@@ -30,7 +31,8 @@ tests/security/      red-team tests; protected
   Route Handlers listed in ADR 4, which authenticate as ADR 4 says. tenant_id comes
   from the session, never from request input.
 - Every new tenant table gets tenant_id, RLS enabled and forced, the nullif policy
-  and an isolation test. The schema test fails otherwise.
+  and an isolation test. Foreign keys between tenant tables and unique constraints
+  include tenant_id. The schema test fails otherwise.
 - Validate all input with src/contracts. Server Actions return ActionResult<T>;
   Route Handler errors are RFC 9457 problem+json.
 - No raw HTML, script or embed blocks. Rich text renders on the server.
@@ -208,7 +210,7 @@ Permissions say what Claude Code may do; hooks enforce the rules that must never
 
 Deny rules beat allow rules, and a `Read` deny stops Claude's file tools but not every shell command, which is why the hook below also blocks secrets files. The `sandbox` block puts every Bash command, and every program it starts, in the OS sandbox: it cannot write the kit, git's config, hooks and info folder, the red team's tests or the ADRs, and the `Read` deny rules also keep it from reading a secrets file. It applies on every branch, so shell tools that write those paths run in your own terminal; the file tools are not sandboxed, so `kit/` and `redteam/` work still goes through them. Only a few commands are excluded from the sandbox. `git switch`, `git pull`, `git rebase`, `git push`, `git fetch` and `git branch` must write `.git/` or check out files under denied folders, and `gh pr`, `gh run` and `gh issue` fail TLS inside the sandbox on macOS. `pnpm test:integration`, that exact command, is excluded because database drivers cannot connect from inside the sandbox (owner decision, December 24, 2026). An excluded command runs unsandboxed and follows the normal permission flow: it prompts unless an allow rule covers it, and the ask rules for `git push`, `git rebase` and `gh pr merge` still apply. An allow rule covers `pnpm test:integration`, so its line in `package.json` and the code in `src/` and `tests/` run with your own permissions and without a prompt, and a sandboxed command can change all three. The Stop hook compares the kit before and after its own unit tests, but not around this run: on a feature branch, the next stop sees a changed tracked file in `.claude/` or a changed script line, but not a new allow rule in `.claude/settings.local.json`. The allowed gh commands only read; never allow `gh pr comment` or `gh pr edit`, which could then post a denied file with no prompt. Every other git command, among them `git add`, `git commit`, `git diff`, `git log`, `git show`, `git grep` and `git config`, stays sandboxed, where the `Read` deny rules and `denyWrite` apply; not every git command prompts. This is why the list is narrow: a read-only excluded command skips approval and runs unsandboxed, so `git diff --no-index` or `git grep --no-index` could print a secrets file. The two `--output` deny rules stay as a second layer for the sandboxed `git diff` and `git log`. `Read(**/.env*)` matches every file whose name starts with `.env`, `.env.example` included; read that one with `git show HEAD:.env.example`; `sandbox.filesystem.allowRead` lists just `.env.example`, so sandboxed git and tools can read the tracked file while the Read tool stays denied. Known limit: a local `.vercel/` from `vercel link` or `vercel pull` makes `pnpm lint` and `pnpm format:check` fail inside the sandbox until a later kit PR ignores `.vercel` in ESLint and Prettier. Claude Code 2.1.345 and later also asks about or blocks a command that names a path under a `Read` or `Edit` deny rule (sandbox reference, "Commands auto-allow can still ask about"). That is a second layer: it does not see a command that names no path, such as `git grep --no-index -n -e <text>`, and the narrow `excludedCommands` list is what stops that one. An `excludedCommands` pattern matches only the bare command unless it ends in `" *"`. A command written as `cd ... && git ...` or `git -C ...` can stay sandboxed, though not always, so run git and gh as plain commands. Known limit: a `gh` call whose arguments hold a backtick or a `$VAR` stays sandboxed and fails TLS, so pass gh text only with `--body-file` and a literal path, never inline. Hooks run through Git Bash on Windows, which the Git installer provides.
 
-**`.claude/hooks/protect-paths.mjs`** blocks edits by branch. It judges the path as written and the file the edit would really change, with every symlink followed, and reads the branch from the project, not from the shell's folder; a detached HEAD gets the feature-branch rules. On every branch it blocks an edit that names no file, anything outside the project, anything in `.git/`, secrets files, `.claude/settings.local.json`, a root `binding.gyp`, and paths that are not absolute or hold a `..` part or a backslash (Windows may use backslashes). Feature branches also cannot touch `tests/security/`, `.github/`, `docs/adr/`, applied migrations, a `.claude/` folder, `CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json` or pnpm's settings files at any depth, or the configs that decide what the checks cover. `redteam/` branches can write only security tests and gate reports; `kit/` branches may change the kit and those configs, but nothing under `src/` or `tests/`. Its path lists are copies of the CI guard's, so change both; the guard's rules about `package.json` run only in CI, because the hook sees paths, not diffs.
+**`.claude/hooks/protect-paths.mjs`** blocks edits by branch. It judges the path as written and the file the edit would really change, with every symlink followed, and reads the branch from the project, not from the shell's folder; a detached HEAD gets the feature-branch rules. On every branch it blocks an edit that names no file, anything outside the project, anything in `.git/`, secrets files, `.claude/settings.local.json`, a root `binding.gyp`, a migration (`drizzle/*.sql`) that is on `origin/main` or that git cannot look up there, and paths that are not absolute or hold a `..` part or a backslash (Windows may use backslashes). A migration that is only on the branch may be edited, because the generated SQL needs hand edits (`docs/specs/1.3.md`). Feature branches also cannot touch `tests/security/`, `.github/`, `docs/adr/`, a `.claude/` folder, `CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json` or pnpm's settings files at any depth, or the configs that decide what the checks cover. `redteam/` branches can write only security tests and gate reports; `kit/` branches may change the kit and those configs, but nothing under `src/` or `tests/`. Its path lists are copies of the CI guard's, so change both; the guard's rules about `package.json` run only in CI, because the hook sees paths, not diffs. The guard has the migration rule too, for every change however it was made, and compares with `main` itself.
 
 ```js
 // PreToolUse hook: blocks edits the current branch may not make.
@@ -224,12 +226,13 @@ Deny rules beat allow rules, and a `Read` deny stops Claude's file tools but not
 //
 // The path lists are copies of those in .github/scripts/guard.mjs: change both.
 // The guard's rules about package.json (its tool keys and its scripts) stay
-// CI-only, because this hook sees paths, not diffs.
+// CI-only, because this hook sees paths, not diffs. The guard has the rule about
+// migrations too: it compares with main itself, this hook with the last fetch.
 import { execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, readFileSync, readlinkSync, statSync } from 'node:fs';
+import { lstatSync, readFileSync, readlinkSync, statSync } from 'node:fs';
 import path from 'node:path';
 
-const MIGRATIONS_DIR = 'drizzle/'; // step 1.1 confirms this path
+const MIGRATIONS_DIR = 'drizzle/'; // drizzle.config.ts writes them here
 
 // macOS and Windows file systems ignore case, so there names are compared after
 // the guard's fold(): to a Mac, U+017F (long s) is "s". Linux keeps names apart.
@@ -324,8 +327,9 @@ function projectNames(file, rootId, known) {
   }
 }
 
-// Why the branch may not write `rel`, or null if it may. `file` is on disk.
-function refusal(branch, rel, file) {
+// Why the branch may not write `rel`, or null if it may. `isOnMain` takes a folded
+// name and throws when git cannot tell.
+function refusal(branch, rel, isOnMain) {
   const name = fold(rel);
   const parts = name.split('/');
   const base = parts.at(-1);
@@ -353,8 +357,14 @@ function refusal(branch, rel, file) {
   ) {
     return "The agent kit, ADRs, .github/, pnpm settings and the checks' configs change only on kit/ branches.";
   }
-  if (name.startsWith(MIGRATIONS_DIR) && name.endsWith('.sql') && existsSync(file))
-    return 'Applied migrations are never edited; write a new migration.';
+  // A new migration gets hand edits (docs/specs/1.3.md), so only main's are fixed.
+  if (name.startsWith(MIGRATIONS_DIR) && name.endsWith('.sql')) {
+    try {
+      if (isOnMain(name)) return 'A migration on main is never edited; write a new migration.';
+    } catch {
+      return 'git cannot tell whether this migration is on origin/main.';
+    }
+  }
   return null;
 }
 
@@ -403,6 +413,11 @@ try {
   };
   // A detached HEAD, like any other branch name, gets the step/ rules.
   const branch = headRef().replace(/^refs\/heads\//, '');
+  // The full ref: a tag or a branch can be named origin/main too.
+  const isOnMain = (name) =>
+    git('ls-tree', '-r', '-z', '--name-only', 'refs/remotes/origin/main')
+      .split('\0')
+      .some((file) => fold(file) === name);
 
   const known = new Map();
   for (const folder of KNOWN_FOLDERS) known.set(identity(path.join(project, folder)), folder);
@@ -418,7 +433,7 @@ try {
       const names = projectNames(target, rootId, known);
       if (names === null) block(target, 'The file is outside the project.');
       for (const rel of names) {
-        const why = refusal(branch, rel, target);
+        const why = refusal(branch, rel, isOnMain);
         if (why) block(`${rel} on branch ${branch || '(detached HEAD)'}`, why);
       }
     }

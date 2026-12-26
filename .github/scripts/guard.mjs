@@ -11,7 +11,8 @@
 // - in any package.json: the prettier, knip, eslintConfig, packageManager,
 //   devEngines and engines keys.
 // No branch may add a symlink, a submodule, an install script, a script named
-// __proto__, constructor or prototype, or a root binding.gyp.
+// __proto__, constructor or prototype, or a root binding.gyp, or change, rename
+// or delete a drizzle/*.sql that is on main.
 //
 // A pull request runs its own copy of this file, so it catches slips, not a
 // deliberate rewrite: read the whole diff of any PR that touches .github/.
@@ -119,6 +120,26 @@ export function checkModes(entries) {
     .map(
       ({ path: file, mode }) =>
         `No branch may add or change a ${LINK_MODES[mode]}: ${quote(file)}.`,
+    );
+}
+
+// One message per migration on the base branch that the pull request changes,
+// renames or deletes, on every branch. It may have run on Neon already, and a
+// change to it would never reach that database. `oldMode` is the path's git mode
+// on the base, all zeros when it is not there. A rename lists the old path.
+export function checkMigrations(entries) {
+  return entries
+    .filter(({ path: file, oldMode }) => {
+      const folded = fold(file);
+      return (
+        folded.startsWith("drizzle/") &&
+        folded.endsWith(".sql") &&
+        !/^0+$/.test(oldMode)
+      );
+    })
+    .map(
+      ({ path: file }) =>
+        `The migration ${quote(file)} is on main, so it stays as it is. Write a new migration.`,
     );
 }
 
@@ -320,6 +341,7 @@ function checkPullRequest() {
   return [
     ...checkPaths(head.ref, paths),
     ...checkModes(entries),
+    ...checkMigrations(entries),
     ...(head.ref.startsWith("step/") ? checkManifests(entries) : []),
   ];
 }
