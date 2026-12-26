@@ -1,0 +1,22 @@
+# The local Postgres for `pnpm test:integration`. Start it with:
+#   docker compose up --detach --wait
+#
+# No volumes: the data is disposable. The postgres:18 image keeps it in
+# /var/lib/postgresql/18/docker and declares /var/lib/postgresql a volume, so
+# Docker makes an unnamed one. `docker compose down --volumes` removes it.
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      # A local throwaway, as in vitest.config.ts.
+      POSTGRES_PASSWORD: local-only-password
+    ports:
+      # This computer only.
+      - "127.0.0.1:54329:5432"
+    healthcheck:
+      # Over TCP, so the temporary server of the first start-up does not count.
+      test:
+        ["CMD", "pg_isready", "--host", "127.0.0.1", "--username", "postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
