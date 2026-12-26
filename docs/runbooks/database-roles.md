@@ -2,6 +2,8 @@
 
 This sets up the three database logins on Neon and checks them. You do it once.
 
+Completed on December 25, 2026.
+
 | Login | Who uses it |
 | --- | --- |
 | `app_runtime` | The app. It cannot get past the rules that keep workspaces apart. |

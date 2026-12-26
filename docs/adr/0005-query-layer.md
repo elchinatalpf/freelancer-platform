@@ -42,27 +42,35 @@ server-only 0.0.1):
 - The four packages installed under our supply-chain settings with no build
   scripts. `pnpm audit` was clean and `pnpm check` passed.
 
-Not tested: Neon. Step 1.2, Part B runs the step 1.1 tests there once, as
-`app_runtime`. The app will use Neon's pooled connection string with a small pool.
-That run has to confirm it, and also looks there for a tenant id left behind.
-Migrations will use the direct string, which the run uses too; the first migration
-comes in step 1.3. Neon's docs, read by the tech lead on December 24, 2026, make
-pooled connections the default for web apps, say that `set_config(..., true)` works
-on them, and keep direct ones for migrations and `pg_dump`. The page on connection
-methods (Sources) warns against client-side pooling on top of a pooled connection,
-so the pool stays small (INFERENCE).
+Tested on Neon (Postgres 18) by the owner on December 25, 2026, in step 1.2, as
+`app_runtime`, which belongs to no role:
+- `tests/integration/with-tenant.test.ts` on the direct string: 12 passed (12).
+- The same file on the pooled string: 7 passed, 5 skipped (12). These were tests
+  6, 7, 10 and 14 to 16; both tests numbered 14 ran.
+
+The pooled run did not cover tests 3 to 5 and 17 (two tests are numbered 17).
+They need one fixed connection, so they ran only on the direct string. That
+includes the checks that a tenant id is gone once its transaction ends (tests 3
+and 4).
+
+The app will use Neon's pooled connection string with a small pool. Migrations
+will use the direct string; the first migration comes in step 1.3. Neon's docs,
+read by the tech lead on December 24, 2026, make pooled connections the default
+for web apps, say that `set_config(..., true)` works on them, and keep direct
+ones for migrations and `pg_dump`. The page on connection methods (Sources) warns
+against client-side pooling on top of a pooled connection, so the pool stays
+small (INFERENCE).
 
 ## Main alternative
 Neon's WebSocket `Pool` for the driver; Prisma interactive transactions for the
 query layer.
 
 ## Revisit if
-Step 1.2 finds, on Neon, the setting missing inside the transaction or still
-there after it.
+Neon shows the setting missing inside a transaction or still there after it, or
+one tenant reading another's id, on either connection string.
 
 ## Confidence
-High for the transaction pattern on plain Postgres, which was tested. Moderate on
-Neon until step 1.2.
+High for the transaction pattern, on plain Postgres and on Neon.
 
 ## Sources
 - `docs/specs/1.1.md`: the tests that repeat this evidence in CI
