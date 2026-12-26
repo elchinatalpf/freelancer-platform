@@ -51,7 +51,8 @@ Tested on Neon (Postgres 18) by the owner on December 25, 2026, in step 1.2, as
 The pooled run did not cover tests 3 to 5 and 17 (two tests are numbered 17).
 They need one fixed connection, so they ran only on the direct string. That
 includes the checks that a tenant id is gone once its transaction ends (tests 3
-and 4).
+and 4). Tests 3 and 4 also passed 15 of 15 runs through a local PgBouncer in
+transaction mode (tech lead, December 26, 2026).
 
 The app will use Neon's pooled connection string with a small pool. Migrations
 will use the direct string; the first migration comes in step 1.3. Neon's docs,
