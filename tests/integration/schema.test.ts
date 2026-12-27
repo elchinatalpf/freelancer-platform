@@ -82,6 +82,8 @@ const CHECK = `
 
   union all
   -- Only the first indnkeyatts columns are keys; INCLUDE columns follow them.
+  -- An exclusion constraint must also compare tenant_id with =. With <>, it
+  -- refuses a row because of what another tenant has.
   select 'app.' || i.relname, 'unique or exclusion' from tables t
   join pg_index x on x.indrelid = t.oid
   join pg_class i on i.oid = x.indexrelid
@@ -91,6 +93,11 @@ const CHECK = `
       select from unnest(x.indkey) with ordinality as key(attnum, position)
       join pg_attribute a on a.attrelid = t.oid and a.attnum = key.attnum
       where key.position <= x.indnkeyatts and a.attname = 'tenant_id'
+        and (not x.indisexclusion or exists (
+          select from pg_constraint e
+          where e.conindid = x.indexrelid
+            and e.conexclop[key.position::int] = '=(uuid,uuid)'::regoperator
+        ))
     )
 
   union all
@@ -197,7 +204,8 @@ const CONTROLS: [string, string, string[]][] = [
     `${table("control")} ${table("child")}
     alter table app.child
       add foreign key (tenant_id, id) references app.control,
-      add unique (id, tenant_id);
+      add unique (id, tenant_id),
+      add exclude using btree (tenant_id with =, id with =);
     create view app.control_view with (security_invoker = true)
       as select * from app.control;`,
     [],
@@ -293,6 +301,17 @@ const CONTROLS: [string, string, string[]][] = [
     ["app.child.crossing: foreign key"],
   ],
   [
+    // Both sides name tenant_id, but not at the same position.
+    "a foreign key pairs another column with tenant_id",
+    `${table("control")} ${table("child")}
+    alter table app.control add column other uuid, add unique (tenant_id, other);
+    alter table app.child add column other uuid;
+    alter table app.child
+      add constraint crossing foreign key (tenant_id, other)
+      references app.control (other, tenant_id);`,
+    ["app.child.crossing: foreign key"],
+  ],
+  [
     "a unique index lacks tenant_id",
     `${table("control")}
     create unique index control_id on app.control (id);`,
@@ -317,6 +336,17 @@ const CONTROLS: [string, string, string[]][] = [
     alter table app.control
       add constraint control_apart exclude using btree (id with =);`,
     ["app.control_apart: unique or exclusion"],
+  ],
+  [
+    // It refuses a row because another tenant has the id. btree_gist gives gist
+    // the <> for uuid, and goes away with the rollback.
+    "an exclusion constraint compares tenant_id with <>",
+    `create extension if not exists btree_gist;
+    ${table("control")}
+    alter table app.control
+      add constraint control_across
+      exclude using gist (tenant_id with <>, id with =);`,
+    ["app.control_across: unique or exclusion"],
   ],
   [
     "app_runtime may truncate",

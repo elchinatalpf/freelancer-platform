@@ -148,6 +148,8 @@ connection is still encrypted and the server is still checked.
 If you see `Migration failed:`, nothing of the migration was applied. Report that
 one line. `28P01` means that the password was wrong: run steps 7 and 8 again.
 `42501` means that a right is missing: report it, and say what step 6 showed.
+A code with no message after it, such as `ETIMEDOUT`, means that the database
+could not be reached: check your network and run this step again.
 
 ## Check the table
 
@@ -233,9 +235,10 @@ steps 11 to 13.
 ## For whoever writes the next migration
 
 `app_owner` runs migrations, and row-level security is forced, so it applies to
-`app_owner` too. No rule allows it any row. A migration that updates or deletes
-existing rows therefore changes **nothing, without an error**, because
-`app_owner` sees 0 rows. Run such a change as `app_maintenance`, which sees every
-row.
+`app_owner` too. No rule allows it any row. In a migration, an update or delete
+of existing rows therefore changes **nothing, without an error**, and an insert
+fails. Write such a change as a script of its own, not as a file in `drizzle/`,
+and run it as `app_maintenance`, which sees every row. `pnpm db:migrate` does not
+work as `app_maintenance`.
 
 A migration that is on `main` never changes. A mistake is fixed with a new one.
