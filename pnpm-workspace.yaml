@@ -15,6 +15,7 @@ strictDepBuilds: true          # fail on dependency build scripts nobody has rev
 
 # Dependency build scripts are denied unless listed here.
 allowBuilds:
+  esbuild: false # drizzle-kit's bundler; its script only checks and speeds up the binary, and generate works without it
   fsevents: false # vite's optional macOS file watcher; its published binary needs no build
   sharp: false
   unrs-resolver: false
@@ -22,8 +23,9 @@ allowBuilds:
 # Fail the install on a Node version outside package.json "engines".
 engineStrict: true
 
-# Audit fixes (docs/specs/0-post-gate.md). Each line says when to remove it.
+# Audit fixes (docs/specs/0-post-gate.md, docs/specs/1.3.md). Each line says when to remove it.
 overrides:
+  '@esbuild-kit/core-utils>esbuild': ^0.25.12 # GHSA-67mh-4wv8-2f99; remove once drizzle-kit no longer depends on @esbuild-kit
   '@stryker-mutator/core>minimatch': ^11.0.10 # remove once Stryker itself asks for 11.0.10 or later
   '@typescript-eslint/typescript-estree>minimatch': ^11.0.10 # remove once typescript-eslint does (its ^11.0.1 already allows the fix)
   'typed-rest-client>qs': ^6.16.1 # remove once typed-rest-client, which pins 6.15.1, asks for 6.16.1 or later

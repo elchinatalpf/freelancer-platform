@@ -3,8 +3,9 @@ Multi-tenant site builder for freelancers. One Next.js 16 app at the repo root, 
 Architecture decisions: docs/adr/. The current step's spec: docs/specs/<step id>.md.
 
 ## Commands
-pnpm dev | pnpm check (typecheck, lint, format, knip, unit) | pnpm test:e2e | pnpm db:migrate
+pnpm dev | pnpm check (typecheck, lint, format, knip, unit) | pnpm test:e2e
 pnpm test:integration (real Postgres; not part of pnpm check)
+pnpm db:generate (writes the next migration to drizzle/) | pnpm db:migrate (applies them)
 
 ## Layout
 src/app/             routes: (app) dashboard and editor, (sites) public pages
@@ -21,7 +22,9 @@ tests/security/      red-team tests; protected
   Route Handlers listed in ADR 4, which authenticate as ADR 4 says. tenant_id comes
   from the session, never from request input.
 - Every new tenant table gets tenant_id, RLS enabled and forced, the nullif policy
-  and an isolation test. The schema test fails otherwise.
+  and an isolation test. Foreign keys between tenant tables and unique constraints
+  include tenant_id; only the public slug is unique across tenants. The schema test
+  fails otherwise.
 - Validate all input with src/contracts. Server Actions return ActionResult<T>;
   Route Handler errors are RFC 9457 problem+json.
 - No raw HTML, script or embed blocks. Rich text renders on the server.

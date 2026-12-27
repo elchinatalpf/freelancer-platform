@@ -11,12 +11,13 @@
 //
 // The path lists are copies of those in .github/scripts/guard.mjs: change both.
 // The guard's rules about package.json (its tool keys and its scripts) stay
-// CI-only, because this hook sees paths, not diffs.
+// CI-only, because this hook sees paths, not diffs. The guard has the rule about
+// migrations too: it compares with main itself, this hook with the last fetch.
 import { execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, readFileSync, readlinkSync, statSync } from 'node:fs';
+import { lstatSync, readFileSync, readlinkSync, statSync } from 'node:fs';
 import path from 'node:path';
 
-const MIGRATIONS_DIR = 'drizzle/'; // step 1.1 confirms this path
+const MIGRATIONS_DIR = 'drizzle/'; // drizzle.config.ts writes them here
 
 // macOS and Windows file systems ignore case, so there names are compared after
 // the guard's fold(): to a Mac, U+017F (long s) is "s". Linux keeps names apart.
@@ -111,8 +112,9 @@ function projectNames(file, rootId, known) {
   }
 }
 
-// Why the branch may not write `rel`, or null if it may. `file` is on disk.
-function refusal(branch, rel, file) {
+// Why the branch may not write `rel`, or null if it may. `isOnMain` takes a folded
+// name and throws when git cannot tell.
+function refusal(branch, rel, isOnMain) {
   const name = fold(rel);
   const parts = name.split('/');
   const base = parts.at(-1);
@@ -140,8 +142,14 @@ function refusal(branch, rel, file) {
   ) {
     return "The agent kit, ADRs, .github/, pnpm settings and the checks' configs change only on kit/ branches.";
   }
-  if (name.startsWith(MIGRATIONS_DIR) && name.endsWith('.sql') && existsSync(file))
-    return 'Applied migrations are never edited; write a new migration.';
+  // A new migration gets hand edits (docs/specs/1.3.md), so only main's are fixed.
+  if (name.startsWith(MIGRATIONS_DIR) && name.endsWith('.sql')) {
+    try {
+      if (isOnMain(name)) return 'A migration on main is never edited; write a new migration.';
+    } catch {
+      return 'git cannot tell whether this migration is on origin/main.';
+    }
+  }
   return null;
 }
 
@@ -190,6 +198,11 @@ try {
   };
   // A detached HEAD, like any other branch name, gets the step/ rules.
   const branch = headRef().replace(/^refs\/heads\//, '');
+  // The full ref: a tag or a branch can be named origin/main too.
+  const isOnMain = (name) =>
+    git('ls-tree', '-r', '-z', '--name-only', 'refs/remotes/origin/main')
+      .split('\0')
+      .some((file) => fold(file) === name);
 
   const known = new Map();
   for (const folder of KNOWN_FOLDERS) known.set(identity(path.join(project, folder)), folder);
@@ -205,7 +218,7 @@ try {
       const names = projectNames(target, rootId, known);
       if (names === null) block(target, 'The file is outside the project.');
       for (const rel of names) {
-        const why = refusal(branch, rel, target);
+        const why = refusal(branch, rel, isOnMain);
         if (why) block(`${rel} on branch ${branch || '(detached HEAD)'}`, why);
       }
     }

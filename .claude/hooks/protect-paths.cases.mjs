@@ -22,6 +22,8 @@ const KIT = 'kit/test';
 const RED = 'redteam/phase-1';
 const BLOCKED = 'Blocked:';
 const ERROR = 'protect-paths failed:';
+const ON_MAIN = 'A migration on main is never edited';
+const CANNOT_TELL = 'git cannot tell';
 // Where only a file system that ignores case reaches the protected file.
 const FOLDED = IGNORES_CASE ? 2 : 0;
 
@@ -61,6 +63,27 @@ const rootAlias = (repo) => symlinkSync(repo, path.join(repo, '..', 'alias'));
 const sameNameTag = (repo) => git(repo, 'update-ref', `refs/tags/${KIT}`, 'HEAD');
 const detach = (repo) => git(repo, 'checkout', '-q', '--detach');
 const notARepo = (repo) => rmSync(path.join(repo, '.git'), { recursive: true });
+const MAIN = 'refs/remotes/origin/main';
+const noMain = (repo) => git(repo, 'update-ref', '-d', MAIN);
+// Commits what is there on the branch only, so origin/main does not have it.
+const commitOnBranch = (repo) => {
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'on the branch');
+};
+const newMigration = (repo) => {
+  put(repo, 'drizzle/0002_add_pages.sql');
+  commitOnBranch(repo);
+};
+// Gone from the branch, still on origin/main.
+const deletedMigration = (repo) => {
+  rmSync(path.join(repo, 'drizzle/0001_init.sql'));
+  commitOnBranch(repo);
+};
+// A tag that `origin/main` means before the remote branch, without the migration.
+const mainTag = (repo) => {
+  deletedMigration(repo);
+  git(repo, 'update-ref', 'refs/tags/origin/main', 'HEAD');
+};
 // A tool input with both path keys, each a path in the project.
 const bothKeys = (filePath, notebookPath) => (repo) =>
   JSON.stringify({
@@ -86,7 +109,7 @@ const CASES = [
   [8, STEP, 'Write', '.env', 2],
   [9, STEP, 'Write', '.env.local', 2],
   [10, STEP, 'Write', '.env.example', 0],
-  [11, STEP, 'Write', 'drizzle/0001_init.sql', 2, { note: ' (applied)' }],
+  [11, STEP, 'Write', 'drizzle/0001_init.sql', 2, { note: ' (on main)', reason: ON_MAIN }],
   [12, STEP, 'Write', 'drizzle/0002_add_pages.sql', 0, { note: ' (new)' }],
   [13, STEP, 'Write', '/etc/hosts', 2, { note: ' (outside project)' }],
   [14, STEP, 'Write', '../outside/notes.txt', 2, { note: ' (outside project)' }],
@@ -170,7 +193,7 @@ const CASES = [
     note: ' (link to root)', setup: (r) => link(r, 'docs/up', '..'),
   }],
   [55, STEP, 'Write', 'drizzle-link/0001_init.sql', 2, {
-    note: ' (applied)', setup: (r) => link(r, 'drizzle-link', 'drizzle'),
+    note: ' (on main)', setup: (r) => link(r, 'drizzle-link', 'drizzle'), reason: ON_MAIN,
   }],
 
   // #34-#36 (S8a-c): kit files at any depth.
@@ -273,6 +296,26 @@ const CASES = [
   [112, KIT, 'Write', 'src/a.ts', 0, { note: ' (detached HEAD)', setup: detach }],
   [113, STEP, 'Write', '.claude/settings.json', 2, { note: ', repo has no commits', commit: false }],
   [114, STEP, 'Write', 'src/a.ts', 2, { note: ', not a git repository', setup: notARepo, reason: ERROR }],
+
+  // Step 1.3: a migration may be edited until it is on origin/main.
+  [115, STEP, 'Edit', 'drizzle/0002_add_pages.sql', 0, { note: ' (on the branch)', setup: newMigration }],
+  [116, STEP, 'Edit', 'drizzle/0002_add_pages.sql', 0, {
+    note: ' (not committed)', setup: (r) => put(r, 'drizzle/0002_add_pages.sql'),
+  }],
+  [117, STEP, 'Write', 'drizzle/0001_init.sql', 2, {
+    note: ' (deleted here)', setup: deletedMigration, reason: ON_MAIN,
+  }],
+  [118, KIT, 'Edit', 'drizzle/0001_init.sql', 2, { note: ' (on main)', reason: ON_MAIN }],
+  [119, STEP, 'Edit', 'drizzle/0001_init.sql', 2, { note: ', no origin/main', setup: noMain, reason: CANNOT_TELL }],
+  [120, STEP, 'Write', 'drizzle/0002_add_pages.sql', 2, {
+    note: ', no origin/main', setup: noMain, reason: CANNOT_TELL,
+  }],
+  [121, STEP, 'Write', 'drizzle/0001_init.sql', 2, {
+    note: ', tag origin/main', setup: mainTag, reason: ON_MAIN,
+  }],
+  [122, STEP, 'Edit', 'drizzle/0001_INIT.sql', FOLDED],
+  [123, STEP, 'Edit', 'Drizzle/0001_init.SQL', FOLDED],
+  [124, STEP, 'Write', 'drizzle/meta/_journal.json', 0, { note: ', no origin/main', setup: noMain }],
 ];
 
 // Parity: for these paths the hook answers as the guard's checkPaths does, on all
@@ -310,10 +353,11 @@ const PARITY = [STEP, KIT, RED].flatMap((branch, b) =>
 function makeRepo(dir, branch, commit) {
   mkdirSync(path.join(dir, 'drizzle'), { recursive: true });
   git(dir, 'init', '-q', '-b', branch);
-  writeFileSync(path.join(dir, 'drizzle', '0001_init.sql'), 'select 1;\n'); // applied migration
+  writeFileSync(path.join(dir, 'drizzle', '0001_init.sql'), 'select 1;\n'); // a migration on main
   if (commit) {
     git(dir, 'add', '-A');
     git(dir, 'commit', '-q', '-m', 'init');
+    git(dir, 'update-ref', MAIN, 'HEAD');
   }
 }
 
