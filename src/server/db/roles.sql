@@ -34,11 +34,17 @@ create schema if not exists app authorization app_owner;
 grant usage on schema app to app_runtime, app_maintenance;
 
 -- A temporary table stays on a pooled connection, where the next tenant could
--- read it. The name of the database differs per server.
+-- read it. And `pnpm db:migrate` runs create schema if not exists, which needs
+-- CREATE on the database even when the schema is there: only app_owner gets it.
+-- The name of the database differs per server.
 do $$
 begin
   execute format(
     'revoke temporary on database %I from public',
+    current_database()
+  );
+  execute format(
+    'grant create on database %I to app_owner',
     current_database()
   );
 end
