@@ -68,6 +68,23 @@ const SPECIFIER_RULES = [
   },
 ];
 
+// What an import declaration may not name: these clients, and what SPECIFIER_RULES
+// rejects.
+const restrictedImports = (clients) => [
+  {
+    // The leading slash anchors each name to the start of the import path, so a
+    // local file such as ./pg is not restricted.
+    group: clients.map((name) => `/${name}`),
+    message: ADR_1_MESSAGE,
+  },
+  // Separate objects: a pattern takes group or regex, not both.
+  ...SPECIFIER_RULES.map(({ source, caseSensitive, message }) => ({
+    regex: source,
+    caseSensitive,
+    message,
+  })),
+];
+
 const eslintConfig = defineConfig([
   ...nextVitals,
   ...nextTs,
@@ -77,22 +94,7 @@ const eslintConfig = defineConfig([
     rules: {
       "no-restricted-imports": [
         "error",
-        {
-          patterns: [
-            {
-              // The leading slash anchors each name to the start of the import
-              // path, so a local file such as ./pg is not restricted.
-              group: DATABASE_CLIENT_IMPORTS.map((name) => `/${name}`),
-              message: ADR_1_MESSAGE,
-            },
-            // Separate objects: a pattern takes group or regex, not both.
-            ...SPECIFIER_RULES.map(({ source, caseSensitive, message }) => ({
-              regex: source,
-              caseSensitive,
-              message,
-            })),
-          ],
-        },
+        { patterns: restrictedImports(DATABASE_CLIENT_IMPORTS) },
       ],
       "no-restricted-syntax": [
         "error",
@@ -104,6 +106,24 @@ const eslintConfig = defineConfig([
           selector: `ImportExpression[source.type='Literal'][source.value=/${source.replaceAll("/", "\\x2f")}/${caseSensitive ? "u" : "iu"}]`,
           message,
         })),
+      ],
+    },
+  },
+  {
+    // The setup that the integration and e2e tests share makes the test database.
+    // Playwright cannot load src/server/db/pool.ts, so these files may import "pg"
+    // itself (docs/specs/1.4.md): that exact name, in an import declaration only.
+    files: ["tests/setup/**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: restrictedImports(
+            DATABASE_CLIENT_IMPORTS.map((name) =>
+              name === "pg" ? "pg/*" : name,
+            ),
+          ),
+        },
       ],
     },
   },

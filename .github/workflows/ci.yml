@@ -62,6 +62,23 @@ jobs:
   e2e:
     runs-on: ubuntu-26.04
     timeout-minutes: 15
+    # The same database as in the integration job, for sign-in (docs/specs/1.4.md).
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          # A throwaway database that only this job can reach.
+          POSTGRES_PASSWORD: ci-only-password
+        ports:
+          - 5432:5432
+        # Over TCP, so the temporary server of the first start-up does not count.
+        options: >-
+          --health-cmd "pg_isready --host 127.0.0.1 --username postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DATABASE_URL: postgresql://postgres:ci-only-password@localhost:5432/postgres
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
