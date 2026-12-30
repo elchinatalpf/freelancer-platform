@@ -55,9 +55,10 @@ and 4). Tests 3 and 4 also passed 15 of 15 runs through a local PgBouncer in
 transaction mode (tech lead, December 26, 2026).
 
 The app will use Neon's pooled connection string with a small pool. Migrations
-will use the direct string; the first migration comes in step 1.3. Neon's docs,
-read by the tech lead on December 24, 2026, make pooled connections the default
-for web apps, say that `set_config(..., true)` works on them, and keep direct
+will use the direct string; the first migration, from step 1.3, ran on Neon over
+the direct string on December 29, 2026. Neon's docs, read by the tech lead on
+December 24, 2026, make pooled connections the default for web apps, say that
+`set_config(..., true)` works on them, and keep direct
 ones for migrations and `pg_dump`. The page on connection methods (Sources) warns
 against client-side pooling on top of a pooled connection, so the pool stays
 small (INFERENCE).

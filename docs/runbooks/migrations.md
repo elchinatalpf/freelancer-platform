@@ -5,6 +5,7 @@ then checks them. A **migration** is one such change, kept as a file in
 `drizzle/`. The first one, from step 1.3, makes the table `workspace_profiles`.
 
 Run it after a pull request with a new migration is merged.
+The first run was completed on December 29, 2026.
 
 ## Rules
 
@@ -111,6 +112,15 @@ read -rs "APP_OWNER_PASSWORD?Paste the app_owner password, then press Enter: " &
 ```
 
 Expected: nothing shows when you paste.
+
+Then check that the paste worked. This prints only the length of the password,
+not the password:
+
+```sh
+print "${#APP_OWNER_PASSWORD}"
+```
+
+Expected: `48`.
 
 ### 8. Make the connection string for `app_owner`
 
