@@ -21,7 +21,7 @@ export type AuthOptions = {
   testOauthUrl?: string;
 };
 
-export type Session = {
+type Session = {
   user: { id: string; name: string; email: string };
   workspace: { id: string; name: string };
 };
