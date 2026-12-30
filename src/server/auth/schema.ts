@@ -9,6 +9,7 @@ import {
   pgSchema,
   text,
   timestamp,
+  unique,
   uuid,
 } from "drizzle-orm/pg-core";
 
@@ -74,7 +75,15 @@ export const account = auth.table(
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
-  (table) => [index("account_user_id_idx").on(table.userId)],
+  (table) => [
+    index("account_user_id_idx").on(table.userId),
+    // Not declared by Better Auth. Every sign-in searches by these two and
+    // throws on a second match, so a double row would lock a person out.
+    unique("account_provider_id_account_id_unique").on(
+      table.providerId,
+      table.accountId,
+    ),
+  ],
 );
 
 export const verification = auth.table(

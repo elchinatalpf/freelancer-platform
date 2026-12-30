@@ -474,6 +474,27 @@ describe("sign-in", () => {
       { provider_id: "test" },
     ]);
   });
+
+  // Better Auth finds a person by these two columns and throws on a second
+  // match, so two such rows would lock that person out.
+  it("the database refuses a second account with the same identity", async () => {
+    const who = person();
+    await signIn(who);
+
+    const second = pool.query(
+      `insert into auth.account (account_id, provider_id, user_id)
+       select a.account_id, a.provider_id, a.user_id
+       from auth.account a join auth."user" u on u.id = a.user_id
+       where u.email = $1`,
+      [who.email],
+    );
+
+    await expect(second).rejects.toMatchObject({
+      code: "23505",
+      constraint: "account_provider_id_account_id_unique",
+    });
+    expect(await accounts(who)).toHaveLength(1);
+  });
 });
 
 describe("the session", () => {
