@@ -26,16 +26,18 @@ tests/security/      red-team tests; protected
 
 ## Non-negotiables
 - Only src/server/ touches Postgres (import 'server-only'). Every tenant query runs
-  inside withTenant() over a TCP pg Pool, never neon-http.
-- Every Server Action and Route Handler calls requireWorkspace() first, except the
-  Route Handlers listed in ADR 4, which authenticate as ADR 4 says. tenant_id comes
-  from the session, never from request input.
+  inside withTenant() over a TCP pg Pool, never neon-http. Only src/server/auth/
+  touches the schema auth, as the login app_auth (ADR 6).
+- Every Server Action and Route Handler calls requireWorkspace() first, except those
+  listed in ADR 4, which authenticate as ADR 4 says. tenant_id comes from the session,
+  never from request input.
 - Every new tenant table gets tenant_id, RLS enabled and forced, the nullif policy
   and an isolation test. Foreign keys between tenant tables and unique constraints
   include tenant_id; only the public slug is unique across tenants. The schema test
   fails otherwise.
-- Validate all input with src/contracts. Server Actions return ActionResult<T>;
-  Route Handler errors are RFC 9457 problem+json.
+- Validate all input with src/contracts. Server Actions return ActionResult<T>, or
+  nothing if they always redirect (ADR 7); Route Handler errors are RFC 9457
+  problem+json.
 - No raw HTML, script or embed blocks. Rich text renders on the server.
 - Never read or print .env files. Add a dependency only if the spec names it.
 - Run git and gh as one plain command each: no cd, sleep, loop, pipe, && or $( ), and
@@ -883,8 +885,8 @@ You review; you never change files. Use Bash only for git diff, git log,
 gh pr view, gh pr diff and gh pr comment.
 1. Read the spec, CLAUDE.md and every ADR the diff touches. Read the whole diff.
 2. Check in this order: tenant isolation (withTenant, tenant id from the session);
-   requireWorkspace() in every Server Action and in every Route Handler not listed in
-   ADR 4; listed ones authenticate as ADR 4 says; input validation;
+   requireWorkspace() in every Server Action and Route Handler that ADR 4 does not
+   list; those it lists authenticate as ADR 4 says; input validation;
    error handling; tests that would fail if the code were wrong; structure against
    src/features/workspace-profile/; new dependencies.
 3. Each problem: file and line, what is wrong, why it matters, the fix.
