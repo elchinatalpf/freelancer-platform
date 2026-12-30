@@ -17,10 +17,11 @@ tests/security/      red-team tests; protected
 
 ## Non-negotiables
 - Only src/server/ touches Postgres (import 'server-only'). Every tenant query runs
-  inside withTenant() over a TCP pg Pool, never neon-http.
-- Every Server Action and Route Handler calls requireWorkspace() first, except the
-  Route Handlers listed in ADR 4, which authenticate as ADR 4 says. tenant_id comes
-  from the session, never from request input.
+  inside withTenant() over a TCP pg Pool, never neon-http. Only src/server/auth/
+  touches the schema auth, as the login app_auth (ADR 6).
+- Every Server Action and Route Handler calls requireWorkspace() first, except those
+  listed in ADR 4, which authenticate as ADR 4 says. tenant_id comes from the session,
+  never from request input.
 - Every new tenant table gets tenant_id, RLS enabled and forced, the nullif policy
   and an isolation test. Foreign keys between tenant tables and unique constraints
   include tenant_id; only the public slug is unique across tenants. The schema test
