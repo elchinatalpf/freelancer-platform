@@ -167,7 +167,29 @@ node -e 'const u = URL.parse(process.env.MIGRATION_DATABASE_URL ?? ""); console.
 Expected: `app_owner`, then the address from step 5, without `-pooler`. Go on
 only if you see this.
 
-### 11. Migrate
+### 11. No profile is without a workspace
+
+This only reads. The migration of step 1.4 makes every profile belong to a
+workspace, but it cannot check the profiles that are already there (see the last
+part of this page). So count them first. Before that migration there is no
+workspace yet, so every profile here would be one without.
+
+```sh
+echo "select count(*) from app.workspace_profiles;" | docker run --rm -i --env DIRECT_URL postgres:18 sh -c 'psql "$DIRECT_URL"'
+```
+
+Expected:
+
+```text
+ count
+-------
+     0
+(1 row)
+```
+
+Anything else: stop and report it, and do not migrate.
+
+### 12. Migrate
 
 ```sh
 pnpm db:migrate
@@ -187,14 +209,13 @@ If you see `Migration failed:`, nothing of the migration was applied. Report tha
 one line. `28P01` means that the password was wrong: run steps 8 and 9 again.
 `42501` means that a right is missing: report it, and say what steps 6 and 7 showed.
 A code with no message after it, such as `ETIMEDOUT`, means that the database
-could not be reached: check your network and run this step again. `23503` means
-that a workspace profile belongs to no workspace: report it.
+could not be reached: check your network and run this step again.
 
 ## Check the tables
 
 These commands only read. In the answers, `t` means yes and `f` means no.
 
-### 12. The workspace rules are on, for the owner too
+### 13. The workspace rules are on, for the owner too
 
 ```sh
 echo "select c.relrowsecurity, c.relforcerowsecurity from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'app' and c.relname = 'workspace_profiles';" | docker run --rm -i --env DIRECT_URL postgres:18 sh -c 'psql "$DIRECT_URL"'
@@ -209,7 +230,7 @@ Expected: `t` in both columns (row-level security is enabled, and forced).
 (1 row)
 ```
 
-### 13. There is exactly one rule
+### 14. There is exactly one rule
 
 ```sh
 echo "select policyname, permissive, roles, cmd, qual, with_check from pg_policies where schemaname = 'app' and tablename = 'workspace_profiles';" | docker run --rm -i --env DIRECT_URL postgres:18 sh -c 'psql "$DIRECT_URL" --expanded'
@@ -230,7 +251,7 @@ with_check | (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), 
 
 The number of dashes in the first line does not matter.
 
-### 14. Who may do what
+### 15. Who may do what
 
 ```sh
 echo "select coalesce(r.rolname, 'PUBLIC') as who, string_agg(a.privilege_type, ', ' order by a.privilege_type) as may from pg_class c join pg_namespace n on n.oid = c.relnamespace cross join aclexplode(c.relacl) a left join pg_roles r on r.oid = a.grantee where n.nspname = 'app' and c.relname = 'workspace_profiles' and a.grantee <> c.relowner group by 1 order by 1;" | docker run --rm -i --env DIRECT_URL postgres:18 sh -c 'psql "$DIRECT_URL"'
@@ -247,7 +268,7 @@ Expected: these two rows and no other. In particular, no `TRUNCATE` and no
 (2 rows)
 ```
 
-### 15. The seven tables of sign-in are there
+### 16. The seven tables of sign-in are there
 
 ```sh
 echo "select tablename, tableowner from pg_tables where schemaname = 'auth' order by 1;" | docker run --rm -i --env DIRECT_URL postgres:18 sh -c 'psql "$DIRECT_URL"'
@@ -268,7 +289,7 @@ Expected: these seven rows.
 (7 rows)
 ```
 
-### 16. Only `app_auth` may use them
+### 17. Only `app_auth` may use them
 
 ```sh
 echo "select c.relname, coalesce(r.rolname, 'PUBLIC') as who, string_agg(a.privilege_type, ', ' order by a.privilege_type) as may from pg_class c join pg_namespace n on n.oid = c.relnamespace cross join aclexplode(c.relacl) a left join pg_roles r on r.oid = a.grantee where n.nspname = 'auth' and c.relkind = 'r' and a.grantee <> c.relowner group by 1, 2 order by 1, 2;" | docker run --rm -i --env DIRECT_URL postgres:18 sh -c 'psql "$DIRECT_URL"'
@@ -290,7 +311,7 @@ sign-in keys.
 (7 rows)
 ```
 
-### 17. Which login can enter which schema
+### 18. Which login can enter which schema
 
 ```sh
 echo "select r as login, has_schema_privilege(r, 'app', 'USAGE') as app, has_schema_privilege(r, 'auth', 'USAGE') as auth from unnest(array['app_auth', 'app_maintenance', 'app_runtime']) as r order by 1;" | docker run --rm -i --env DIRECT_URL postgres:18 sh -c 'psql "$DIRECT_URL"'
@@ -308,7 +329,7 @@ sign-in login cannot enter `app`.
 (3 rows)
 ```
 
-### 18. And which tables they can touch there
+### 19. And which tables they can touch there
 
 ```sh
 echo "select p.login, p.area, count(t.tablename) as tables from (values ('app_auth', 'app'), ('app_maintenance', 'auth'), ('app_runtime', 'auth')) as p(login, area) left join pg_tables t on t.schemaname = p.area and has_table_privilege(p.login, format('%I.%I', t.schemaname, t.tablename), 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') group by 1, 2 order by 1;" | docker run --rm -i --env DIRECT_URL postgres:18 sh -c 'psql "$DIRECT_URL"'
@@ -325,7 +346,7 @@ Expected: `0` in every row.
 (3 rows)
 ```
 
-### 19. `app_auth` cannot skip the workspace rules
+### 20. `app_auth` cannot skip the workspace rules
 
 ```sh
 echo "select rolsuper, rolbypassrls, (select count(*) from pg_auth_members where member = r.oid) as member_of from pg_roles r where rolname = 'app_auth';" | docker run --rm -i --env DIRECT_URL postgres:18 sh -c 'psql "$DIRECT_URL"'
@@ -340,7 +361,7 @@ Expected: not a superuser, does not skip the rules, and belongs to no other logi
 (1 row)
 ```
 
-### 20. A profile needs a workspace
+### 21. A profile needs a workspace
 
 ```sh
 echo "select pg_get_constraintdef(oid) as rule from pg_constraint where conrelid = 'app.workspace_profiles'::regclass and contype = 'f';" | docker run --rm -i --env DIRECT_URL postgres:18 sh -c 'psql "$DIRECT_URL"'
@@ -357,7 +378,7 @@ Expected: one row.
 
 ## Finish
 
-### 21. Forget the secrets
+### 22. Forget the secrets
 
 ```sh
 unset DIRECT_URL MIGRATION_DATABASE_URL APP_OWNER_PASSWORD
@@ -365,7 +386,7 @@ unset DIRECT_URL MIGRATION_DATABASE_URL APP_OWNER_PASSWORD
 
 Expected: no output.
 
-### 22. Empty the clipboard
+### 23. Empty the clipboard
 
 ```sh
 pbcopy < /dev/null
@@ -376,8 +397,8 @@ history tool, delete the entries there too.
 
 ## Report the results
 
-Send these, which hold no secrets: the answer of step 7, the last line of step 11
-and the answers of steps 12 to 20.
+Send these, which hold no secrets: the answers of steps 7 and 11, the last line of
+step 12 and the answers of steps 13 to 21.
 
 ## For whoever writes the next migration
 
@@ -387,5 +408,11 @@ of existing rows therefore changes **nothing, without an error**, and an insert
 fails. Write such a change as a script of its own, not as a file in `drizzle/`,
 and run it as `app_maintenance`, which sees every row. `pnpm db:migrate` does not
 work as `app_maintenance`.
+
+A new foreign key on a table with forced row-level security does **not** check
+the rows that are already there. `app_owner` sees none of them, so Postgres
+accepts the key without an error and marks it as checked, even if a row points
+nowhere. Count such rows before the migration, with a login that skips the rules
+(`DIRECT_URL`), as step 11 does.
 
 A migration that is on `main` never changes. A mistake is fixed with a new one.
