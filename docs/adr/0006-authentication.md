@@ -30,6 +30,7 @@ Better Auth with database sessions.
   (ADR 10). Step 1.8 adds them.
 - A test provider serves local runs and CI (step 1.4). It lets anyone be any user,
   so the app refuses it unless both the app and the provider are on `localhost`.
+  Previews therefore have no sign-in; step 1.8 decides whether they get one.
 - No implicit linking: a second provider with the same email is refused, not joined
   to the account that has it.
 - OAuth tokens are not stored. The app calls neither GitHub nor Google after the
@@ -84,8 +85,8 @@ Passport plus your own session code.
 - Users sign in again every 7 days, also when they are active.
 - Someone who signed up with GitHub cannot use Google with the same email. The
   sign-in page says so.
-- Two first sign-ins of a new user at the same moment: one of them can fail once. The
-  next try works.
+- Two first sign-ins of a new user at the same moment: one of them can fail once. It
+  ends on the sign-in page with a message, and the next try works.
 - An update of Better Auth can add endpoints. They stay closed, because the Route
   Handler lists what is open, not what is closed.
 

@@ -15,7 +15,8 @@ const BASE_URL = `http://localhost:${PORT}`;
 const SETUP = path.join(__dirname, "tests/setup/e2e.ts");
 
 // What the app gets for sign-in. The setup reads the same values from
-// config.webServer.env and makes a database and a server that match them.
+// config.webServer.env and makes a database and a server that match them. No test
+// may read them: each worker loads this file again and gets other random values.
 function signInEnv() {
   // The database of compose.yaml, as in vitest.config.ts. In process.env, because
   // the setup runs in this process and connects with it.
@@ -26,6 +27,8 @@ function signInEnv() {
   const host = URL.parse(process.env.DATABASE_URL)?.host;
   const random = () => randomBytes(32).toString("hex");
   return {
+    // The app would inherit the superuser's, which skips row-level security.
+    DATABASE_URL: "",
     AUTH_DATABASE_URL: `postgresql://app_auth:${random()}@${host}/roles_test`,
     BETTER_AUTH_SECRET: random(),
     TEST_OAUTH_URL: "http://localhost:3101",

@@ -112,7 +112,7 @@ const eslintConfig = defineConfig([
   {
     // The setup that the integration and e2e tests share makes the test database.
     // Playwright cannot load src/server/db/pool.ts, so these files may import "pg"
-    // itself (docs/specs/1.4.md): that exact name, in an import declaration only.
+    // itself (ADR 1): that exact name, and not with import("pg").
     files: ["tests/setup/**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"],
     rules: {
       "no-restricted-imports": [

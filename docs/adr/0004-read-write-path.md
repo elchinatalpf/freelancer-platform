@@ -29,8 +29,8 @@ A REST API called from the browser.
 A mobile app or third parties need an API.
 
 ## Consequences
-Error shapes follow ADR 7: `ActionResult<T>` for Server Actions, RFC 9457
-problem+json for Route Handlers.
+Error shapes follow ADR 7: `ActionResult<T>` for Server Actions that do not always
+redirect, RFC 9457 problem+json for Route Handlers.
 
 ## Sources
 - `docs/review iteration 1.md`, ADR table row 4

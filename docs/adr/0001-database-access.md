@@ -1,6 +1,7 @@
 # ADR 1 · Who touches the database
 
-Status: Accepted · November 23, 2026 (owner decision: Next.js only, NestJS dropped)
+Status: Accepted · November 23, 2026 (owner decision: Next.js only, NestJS dropped).
+Step 1.4 added the two exceptions on December 29, 2026.
 
 ## Context
 The blueprint named a separate NestJS API as the backend. NestJS guards were an
@@ -17,9 +18,11 @@ Only server-side Next.js code touches Postgres, through one Data Access Layer in
 
 A Data Access Layer is a convention, so it is enforced twice:
 - An ESLint `no-restricted-imports` rule lets only `src/server/` import the
-  database client (step 0.5).
+  database client (step 0.5). One exception, outside the app: files in
+  `tests/setup/` may import `pg`, because they make the test database and
+  Playwright cannot load the Data Access Layer (step 1.4).
 - An e2e test calls every exported Server Action without a session and expects
-  each to be rejected (step 1.5).
+  each to be rejected (step 1.5), except sign-in and sign-out, which ADR 4 names.
 
 ## Main alternative
 A separate NestJS API, as the blueprint specified.
