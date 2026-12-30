@@ -1,21 +1,23 @@
 # Database roles on Neon
 
-This sets up the three database logins on Neon and checks them. You do it once.
+This sets up the database logins on Neon and checks them. You do it once.
 
-Completed on December 25, 2026.
+Completed on December 25, 2026, with the first three logins. The fourth,
+`app_auth`, came with step 1.4: [the migration runbook](migrations.md) adds it.
 
 | Login | Who uses it |
 | --- | --- |
 | `app_runtime` | The app. It cannot get past the rules that keep workspaces apart. |
 | `app_owner` | Table changes (migrations), from step 1.3 on. |
 | `app_maintenance` | Backups and backfills. It sees every workspace's rows. |
+| `app_auth` | Sign-in. It reaches the tables of users and sessions, and nothing else. It gets its password in step 1.8. |
 
 ## Rules
 
 - Do every step in order, in one Terminal window.
 - Never put a connection string or a password into a chat, a file, an issue or a
   pull request.
-- Never create these three logins in Neon's console. A login made there can see
+- Never create these four logins in Neon's console. A login made there can see
   every workspace's rows.
 - Never run `database-roles.test.ts` against Neon. It replaces passwords.
 - If a result differs from the one written here, stop and report it.
@@ -88,20 +90,23 @@ Expected: `neondb_owner`, then an address that starts with `ep-`, ends with
 docker run --rm -i --env DIRECT_URL postgres:18 sh -c 'psql "$DIRECT_URL" --single-transaction --set ON_ERROR_STOP=1 --file -' < src/server/db/roles.sql
 ```
 
-Expected, these eight lines:
+Expected, these eleven lines:
 
 ```text
 DO
 ALTER ROLE
 ALTER ROLE
 ALTER ROLE
+ALTER ROLE
 GRANT ROLE
 CREATE SCHEMA
+CREATE SCHEMA
+GRANT
 GRANT
 DO
 ```
 
-If you run it a second time, two extra lines that contain `NOTICE` are fine. Stop
+If you run it a second time, three extra lines that contain `NOTICE` are fine. Stop
 on any line that contains `WARNING` or `ERROR`. After an `ERROR`, nothing was
 changed.
 
@@ -152,7 +157,7 @@ These four commands only read. In the answers, `t` means yes and `f` means no.
 ### 10. Which logins skip the workspace rules
 
 ```sh
-echo "select rolname, rolsuper, rolbypassrls from pg_roles where rolname in ('app_owner', 'app_runtime', 'app_maintenance') order by rolname;" | docker run --rm -i --env DIRECT_URL postgres:18 sh -c 'psql "$DIRECT_URL"'
+echo "select rolname, rolsuper, rolbypassrls from pg_roles where rolname in ('app_owner', 'app_runtime', 'app_maintenance', 'app_auth') order by rolname;" | docker run --rm -i --env DIRECT_URL postgres:18 sh -c 'psql "$DIRECT_URL"'
 ```
 
 Expected: only `app_maintenance` has a `t`, and only in the last column.
@@ -160,6 +165,7 @@ Expected: only `app_maintenance` has a `t`, and only in the last column.
 ```text
      rolname     | rolsuper | rolbypassrls
 -----------------+----------+--------------
+ app_auth        | f        | f
  app_maintenance | f        | t
  app_owner       | f        | f
  app_runtime     | f        | f
