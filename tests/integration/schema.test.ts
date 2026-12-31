@@ -1,6 +1,10 @@
 // Is every table protected? A check reads Postgres's catalog, so a table added
-// later cannot skip the rules: acceptance tests 33 and 34 of docs/specs/1.3.md.
-// The controls make wrong objects as app_owner and roll them back.
+// later cannot skip the rules: acceptance tests 33 and 34 of docs/specs/1.3.md
+// and 64 of docs/specs/1.4.md. The controls make wrong objects as app_owner and
+// roll them back.
+//
+// The tables of the schema auth are outside RLS (ADR 6), so for them the rule is
+// about who holds privileges: the owner, and app_auth for the four statements.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createPool } from "@/server/db/pool";
 import { databaseLogins } from "../setup/database";
@@ -36,6 +40,20 @@ const CHECK = `
     ) as lists
     cross join lateral aclexplode(lists.list) as acl
     where c.relnamespace = 'app'::regnamespace and c.relkind in ('r', 'p', 'f')
+  ),
+  -- Every grant in auth to someone else than the owner, columns included.
+  auth_grants as (
+    select c.relname, acl.grantee, acl.privilege_type
+    from pg_class c
+    cross join lateral (
+      select c.relacl as list
+      union all
+      select attacl from pg_attribute where attrelid = c.oid
+    ) as lists
+    cross join lateral aclexplode(lists.list) as acl
+    where c.relnamespace = 'auth'::regnamespace
+      and c.relkind in ('r', 'p', 'f', 'v', 'm')
+      and acl.grantee <> c.relowner
   ),
   -- What is not Postgres's own. It keeps the prefix pg_ for itself.
   schemas as (
@@ -113,6 +131,15 @@ const CHECK = `
     end
 
   union all
+  select distinct 'auth.' || relname, 'privileges' from auth_grants
+  where grantee <> 'app_auth'::regrole
+    or privilege_type not in ('SELECT', 'INSERT', 'UPDATE', 'DELETE')
+
+  union all
+  select 'auth.' || relname, 'view' from pg_class
+  where relnamespace = 'auth'::regnamespace and relkind in ('v', 'm')
+
+  union all
   select 'app.' || c.relname, 'security_invoker' from pg_class c
   where c.relnamespace = 'app'::regnamespace and c.relkind = 'v'
     and not exists (
@@ -131,9 +158,9 @@ const CHECK = `
 
   union all
   -- role_test holds the tables of database-roles.test.ts.
-  select s.nspname || '.' || c.relname, 'outside app' from pg_class c
+  select s.nspname || '.' || c.relname, 'outside app and auth' from pg_class c
   join schemas s on s.oid = c.relnamespace
-  where s.nspname not in ('app', 'role_test')
+  where s.nspname not in ('app', 'auth', 'role_test')
     and c.relkind in ('r', 'p', 'f', 'v', 'm')
 
   order by object, rule`;
@@ -421,12 +448,53 @@ const CONTROLS: [string, string, string[]][] = [
   [
     "a table outside app",
     `create schema elsewhere; create table elsewhere.control (id int);`,
-    ["elsewhere.control: outside app"],
+    ["elsewhere.control: outside app and auth"],
   ],
   [
     "a view outside app",
     `create schema elsewhere; create view elsewhere.control as select 1 as id;`,
-    ["elsewhere.control: outside app"],
+    ["elsewhere.control: outside app and auth"],
+  ],
+  [
+    "nothing: a table of auth that app_auth may use",
+    `create table auth.control (id int);
+    grant select, insert, update, delete on auth.control to app_auth;`,
+    [],
+  ],
+  [
+    "app_runtime may read a table of auth",
+    "grant select on auth.session to app_runtime",
+    ["auth.session: privileges"],
+  ],
+  [
+    "app_maintenance may read a table of auth",
+    "grant select on auth.session to app_maintenance",
+    ["auth.session: privileges"],
+  ],
+  [
+    "PUBLIC may read a table of auth",
+    "grant select on auth.user to public",
+    ["auth.user: privileges"],
+  ],
+  [
+    "app_runtime may read a column of auth",
+    "grant select (token) on auth.session to app_runtime",
+    ["auth.session: privileges"],
+  ],
+  [
+    "app_auth may truncate",
+    "grant truncate on auth.session to app_auth",
+    ["auth.session: privileges"],
+  ],
+  [
+    "app_auth may reference a column",
+    "grant references (id) on auth.user to app_auth",
+    ["auth.user: privileges"],
+  ],
+  [
+    "a view in auth",
+    "create view auth.control as select id from auth.user",
+    ["auth.control: view"],
   ],
 ];
 
@@ -435,6 +503,30 @@ describe("the schema", () => {
     expect(await check()).toEqual([]);
     const { rows } = await client.query<{ object: string }>(TABLES);
     expect(rows.map((row) => row.object)).toContain("app.workspace_profiles");
+  });
+
+  it("64: app_auth holds select, insert, update and delete on each table of auth", async () => {
+    const { rows } = await client.query<{ table: string; may: string[] }>(`
+      select c.relname as table,
+        array_agg(a.privilege_type order by a.privilege_type) as may
+      from pg_class c
+      cross join lateral aclexplode(c.relacl) as a
+      where c.relnamespace = 'auth'::regnamespace and c.relkind = 'r'
+        and a.grantee = 'app_auth'::regrole
+      group by 1 order by 1`);
+
+    const may = ["DELETE", "INSERT", "SELECT", "UPDATE"];
+    expect(rows).toEqual(
+      [
+        "account",
+        "invitation",
+        "member",
+        "organization",
+        "session",
+        "user",
+        "verification",
+      ].map((table) => ({ table, may })),
+    );
   });
 
   it.each(CONTROLS)("34: control, %s", async (_, statements, expected) => {

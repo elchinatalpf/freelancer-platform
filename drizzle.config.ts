@@ -6,6 +6,8 @@ import { defineConfig } from "drizzle-kit";
 // failed (docs/specs/1.3.md).
 export default defineConfig({
   dialect: "postgresql",
-  schema: "./src/server/db/schema.ts",
+  // Both files: with one of them, the next migration leaves the other's tables
+  // out of its picture.
+  schema: ["./src/server/db/schema.ts", "./src/server/auth/schema.ts"],
   out: "./drizzle",
 });

@@ -1,8 +1,9 @@
 // Can one tenant see or change another's row? Acceptance tests 29 to 32 of
-// docs/specs/1.3.md, on the database that tests/setup/database.ts migrates. The
-// app's queries run as app_runtime. app_maintenance, which skips row-level
-// security, only shows what is really in the table. Each test makes its own
-// tenant ids, which are UUIDs, so they are safe inside the SQL text.
+// docs/specs/1.3.md and 62 and 63 of docs/specs/1.4.md, on the database that
+// tests/setup/database.ts migrates. The app's queries run as app_runtime.
+// app_maintenance, which skips row-level security, only shows what is really in
+// the table. Each test makes its own tenants, whose ids are UUIDs, so they are
+// safe inside the SQL text.
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { createPool } from "@/server/db/pool";
@@ -22,6 +23,19 @@ function makePool(url: string, max: number) {
   return pool;
 }
 
+// A profile's tenant is a workspace, so each tenant needs an organization.
+// app_auth makes them: app_runtime has no right on the schema auth.
+async function organizations(count: number) {
+  const pool = makePool(logins.app_auth, 1);
+  const { rows } = await pool.query<{ id: string }>(
+    `insert into auth.organization (name, slug)
+     select 'Test', gen_random_uuid()::text from generate_series(1, $1)
+     returning id`,
+    [count],
+  );
+  return rows.map((row) => row.id);
+}
+
 function insertProfile(tx: TenantTransaction, tenantId: string, name: string) {
   return tx.insert(workspaceProfiles).values({ tenantId, name });
 }
@@ -39,8 +53,7 @@ function readProfiles(tx: TenantTransaction) {
 // Two tenants with one row each, and the app's way to act as either.
 async function twoTenants() {
   const withTenant = createWithTenant(makePool(logins.app_runtime, 1));
-  const a = randomUUID();
-  const b = randomUUID();
+  const [a, b] = await organizations(2);
   await withTenant(a, (tx) => insertProfile(tx, a, "A"));
   await withTenant(b, (tx) => insertProfile(tx, b, "B"));
   return { withTenant, a, b };
@@ -131,7 +144,7 @@ describe("tenant isolation", () => {
   it("32: 50 tenants on a pool of 5 each see only their own row", async () => {
     const pool = makePool(logins.app_runtime, 5);
     const withTenant = createWithTenant(pool);
-    const ids = Array.from({ length: 50 }, () => randomUUID());
+    const ids = await organizations(50);
 
     const seen = await Promise.all(
       ids.map(async (id) => {
@@ -157,5 +170,22 @@ describe("tenant isolation", () => {
     );
     expect(plain.flatMap((result) => result.rows)).toEqual([]);
     expect(await stored(...ids)).toHaveLength(50);
+  });
+
+  it("62: a profile needs a workspace that exists, which app_runtime cannot see", async () => {
+    const pool = makePool(logins.app_runtime, 1);
+    const withTenant = createWithTenant(pool);
+    const [known] = await organizations(1);
+    const unknown = randomUUID();
+
+    await expect(
+      pool.query("select from auth.organization"),
+    ).rejects.toHaveProperty("code", "42501");
+    await withTenant(known, (tx) => insertProfile(tx, known, "known"));
+    await expect(
+      withTenant(unknown, (tx) => insertProfile(tx, unknown, "unknown")),
+    ).rejects.toMatchObject({ cause: { code: "23503" } });
+
+    expect(await stored(known, unknown)).toMatchObject([{ name: "known" }]);
   });
 });

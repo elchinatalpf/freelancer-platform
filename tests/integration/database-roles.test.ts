@@ -1,7 +1,7 @@
-// roles.sql on a real Postgres: acceptance tests 18 to 21 of docs/specs/1.2.md and
-// 36 of docs/specs/1.3.md. tests/setup/database.ts ran roles.sql and the
-// migrations; this file's own tables go into the schema role_test, which
-// schema.test.ts does not check.
+// roles.sql on a real Postgres: acceptance tests 18 to 21 of docs/specs/1.2.md,
+// 36 of docs/specs/1.3.md and 65 of docs/specs/1.4.md. tests/setup/database.ts
+// ran roles.sql and the migrations; this file's own tables go into the schema
+// role_test, which schema.test.ts does not check.
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createPool } from "@/server/db/pool";
@@ -33,7 +33,7 @@ beforeAll(async () => {
   }
   await as.app_owner.query(`
     create schema role_test;
-    grant usage on schema role_test to app_runtime, app_maintenance`);
+    grant usage on schema role_test to app_runtime, app_maintenance, app_auth`);
 });
 
 afterAll(async () => {
@@ -52,7 +52,7 @@ describe("roles.sql", () => {
     await admin.query(rolesSql);
   });
 
-  it("19: app_runtime is no superuser, skips no policy, is in no role and owns nothing", async () => {
+  it("19, 65: no login is a superuser or in a role, and only app_owner owns something", async () => {
     const { rows } = await admin.query(
       `select rolname, rolsuper, rolbypassrls,
          exists (select from pg_auth_members where member = r.oid) as is_member,
@@ -67,8 +67,9 @@ describe("roles.sql", () => {
 
     const plain = { rolsuper: false, is_member: false };
     expect(rows).toEqual([
+      { ...plain, rolname: "app_auth", rolbypassrls: false, owns: false },
       { ...plain, rolname: "app_maintenance", rolbypassrls: true, owns: false },
-      // It owns the schema app, so the query does see what a role owns.
+      // It owns the schemas app and auth, so the query does see what a role owns.
       { ...plain, rolname: "app_owner", rolbypassrls: false, owns: true },
       { ...plain, rolname: "app_runtime", rolbypassrls: false, owns: false },
     ]);
@@ -109,13 +110,35 @@ describe("roles.sql", () => {
     }
   });
 
+  it("65: app_auth reads a table only after a grant, and can do nothing past it", async () => {
+    await as.app_owner.query("create table role_test.sign_in (id int)");
+    await expect(
+      as.app_auth.query("select * from role_test.sign_in"),
+    ).rejects.toMatchObject({
+      code: "42501",
+      message: "permission denied for table sign_in",
+    });
+
+    for (const statement of [
+      "create table public.own (id int)",
+      "create temporary table own (id int)",
+      "create schema own",
+      "set role app_owner",
+    ]) {
+      await expect(
+        as.app_auth.query(statement),
+        statement,
+      ).rejects.toHaveProperty("code", "42501");
+    }
+  });
+
   it("21: control, forced row-level security without a policy hides rows from all but app_maintenance", async () => {
     await as.app_owner.query(`
       create table role_test.forced (id int);
       insert into role_test.forced values (1);
       alter table role_test.forced enable row level security;
       alter table role_test.forced force row level security;
-      grant select on role_test.forced to app_runtime, app_maintenance`);
+      grant select on role_test.forced to app_runtime, app_maintenance, app_auth`);
 
     const seen: Record<string, number> = {};
     for (const role of ROLES) {
@@ -125,10 +148,15 @@ describe("roles.sql", () => {
       seen[role] = rows[0].count;
     }
 
-    expect(seen).toEqual({ app_owner: 0, app_runtime: 0, app_maintenance: 1 });
+    expect(seen).toEqual({
+      app_owner: 0,
+      app_runtime: 0,
+      app_maintenance: 1,
+      app_auth: 0,
+    });
   });
 
-  it("36: of the three roles, only app_owner can create a schema", async () => {
+  it("36, 65: of the four roles, only app_owner can create a schema", async () => {
     const { rows } = await admin.query(
       `select rolname,
          has_database_privilege(rolname, current_database(), 'CREATE') as creates
@@ -137,6 +165,7 @@ describe("roles.sql", () => {
     );
 
     expect(rows).toEqual([
+      { rolname: "app_auth", creates: false },
       { rolname: "app_maintenance", creates: false },
       { rolname: "app_owner", creates: true },
       { rolname: "app_runtime", creates: false },

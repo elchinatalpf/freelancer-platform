@@ -3,6 +3,8 @@
 // Node, and it holds no connection.
 import { sql } from "drizzle-orm";
 import { pgPolicy, pgSchema, text, timestamp, uuid } from "drizzle-orm/pg-core";
+// Relative: drizzle-kit does not read the @/ alias.
+import { organization } from "../auth/schema";
 
 // Not exported: exported, it adds CREATE SCHEMA to the migration, which fails
 // because roles.sql already made the schema.
@@ -15,7 +17,11 @@ const ownTenant = sql`tenant_id = nullif(current_setting('app.tenant_id', true),
 export const workspaceProfiles = app.table(
   "workspace_profiles",
   {
-    tenantId: uuid("tenant_id").primaryKey(),
+    // A workspace with a profile cannot be deleted: step 6.4 decides how
+    // deletion works. app_runtime needs no right on auth for this.
+    tenantId: uuid("tenant_id")
+      .primaryKey()
+      .references(() => organization.id),
     name: text("name").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
