@@ -326,6 +326,17 @@ describe("sign-in", () => {
     expect(attributes.filter((a) => a.startsWith("domain"))).toEqual([]);
   });
 
+  // A copy in a second cookie would outlive the session (ADR 6).
+  it("52: the callback leaves the session cookie and no other", async () => {
+    const { response } = await signIn(person());
+
+    const kept = response.headers
+      .getSetCookie()
+      .filter((line) => !/; max-age=0(;|$)/i.test(line))
+      .map((line) => line.split("=")[0]);
+    expect(kept).toEqual([SESSION_COOKIE]);
+  });
+
   it("the session holds the user and their workspace, and no token", async () => {
     const who = person();
     const { cookie } = await signIn(who);
@@ -594,6 +605,19 @@ describe("the session", () => {
 
     await expect(auth.endSession(headers)).rejects.toThrow("Sign-out failed.");
     expect(await auth.readSession(headers)).not.toBeNull();
+  });
+
+  it("a session that names another user's workspace is none", async () => {
+    const { who, headers } = await signedIn();
+    const other = await signedIn();
+    const [workspace] = await workspaces(other.who);
+    await setSession(who, `active_organization_id = '${workspace.id}'`);
+
+    expect(await auth.readSession(headers)).toBeNull();
+    // Control: its own user does see that workspace.
+    expect(await auth.readSession(other.headers)).toMatchObject({
+      workspace: { id: workspace.id },
+    });
   });
 
   it("58: the database refuses a session without a workspace", async () => {

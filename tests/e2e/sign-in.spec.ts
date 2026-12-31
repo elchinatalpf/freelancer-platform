@@ -5,6 +5,7 @@ import {
   type APIRequestContext,
   type BrowserContext,
   expect,
+  type Locator,
   type Page,
   test,
 } from "@playwright/test";
@@ -167,14 +168,27 @@ function requestsElsewhere(page: Page) {
   return urls;
 }
 
+// React puts back what changed in a form before it hydrated, so a test that
+// changes the form first waits until React has taken it over. If React ever
+// renames this key, the wait fails: it cannot pass by mistake.
+async function hydrated(element: Locator) {
+  await expect
+    .poll(() =>
+      element.evaluate((node) =>
+        Object.keys(node).some((key) => key.startsWith("__reactProps$")),
+      ),
+    )
+    .toBe(true);
+}
+
 test("72: an unknown provider in the form leads nowhere", async ({ page }) => {
   const elsewhere = requestsElsewhere(page);
   await page.goto("/sign-in");
-  await page
-    .locator('input[name="provider"]')
-    .evaluate((input: HTMLInputElement) => {
-      input.value = "github";
-    });
+  const field = page.locator('input[name="provider"]');
+  await hydrated(field);
+  await field.evaluate((input: HTMLInputElement) => {
+    input.value = "github";
+  });
 
   await page.getByRole("button", { name: PROVIDER_BUTTON }).click();
 
@@ -186,18 +200,19 @@ test("72: an unknown provider in the form leads nowhere", async ({ page }) => {
 test("72: the form cannot choose where the sign-in leads", async ({ page }) => {
   const elsewhere = requestsElsewhere(page);
   await page.goto("/sign-in");
-  await page
+  const form = page
     .locator("form")
-    .filter({ has: page.getByRole("button", { name: PROVIDER_BUTTON }) })
-    .evaluate((form: HTMLFormElement) => {
-      for (const name of ["callbackURL", "errorCallbackURL"]) {
-        const input = document.createElement("input");
-        input.type = "hidden";
-        input.name = name;
-        input.value = "https://example.com/";
-        form.append(input);
-      }
-    });
+    .filter({ has: page.getByRole("button", { name: PROVIDER_BUTTON }) });
+  await hydrated(form);
+  await form.evaluate((element: HTMLFormElement) => {
+    for (const name of ["callbackURL", "errorCallbackURL"]) {
+      const input = document.createElement("input");
+      input.type = "hidden";
+      input.name = name;
+      input.value = "https://example.com/";
+      element.append(input);
+    }
+  });
 
   await page.getByRole("button", { name: PROVIDER_BUTTON }).click();
   await approve(page, person());
